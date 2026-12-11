@@ -1,0 +1,263 @@
+from functools import lru_cache
+import heapq
+import json
+import math
+
+import networkx as nx
+import searoute
+from searoute.searoute import setup_M, setup_P
+
+from .geography import LandMask, land_mask, longitude, unwrap
+from .model import ComputedRoute, Leg, Port, RouteError, RouteSpec, XY
+from .ports import Catalog, DATA
+
+# Commercial chart lanes with different centerlines for each direction.
+# Every resulting segment, including the port approaches, is still validated.
+CHART_LANES: dict[tuple[str, str], tuple[XY, ...]] = {
+    ("CNSGH", "KRPUS"): ((122.35, 31.25), (123.55, 31.42), (125.65, 32.10),
+                         (127.40, 33.25), (128.67, 34.24), (129.04, 34.73)),
+    ("KRPUS", "RUVVO"): ((129.30, 35.10), (129.72, 35.66), (130.15, 37.25),
+                         (130.69, 39.55), (131.25, 41.64), (131.79, 42.78),
+                         (131.70, 42.89), (131.68, 42.97), (131.74, 43.01), (131.80, 43.066)),
+    ("RUVVO", "CNSGH"): ((131.80, 43.066), (131.75, 43.02), (131.685, 42.98),
+                         (131.683, 42.91), (131.73, 42.86), (132.07, 42.60), (132.31, 41.59),
+                         (132.15, 39.29), (131.45, 37.31), (130.41, 35.91),
+                         (129.57, 35.27), (129.29, 34.77), (129.07, 34.35),
+                         (128.23, 33.58), (126.51, 32.38), (124.42, 31.27),
+                         (122.80, 30.91), (122.29, 31.03)),
+}
+
+
+def distance(a: XY, b: XY) -> float:
+    dx = math.radians(longitude(b[0] - a[0]))
+    y1, y2 = map(math.radians, (a[1], b[1]))
+    h = math.sin((y2 - y1) / 2) ** 2 + math.cos(y1) * math.cos(y2) * math.sin(dx / 2) ** 2
+    return 12742 * math.asin(math.sqrt(min(h, 1)))
+
+
+def compact(points) -> tuple[XY, ...]:
+    result: list[XY] = []
+    for x, y in points:
+        point = (round(longitude(x), 9), round(y, 9))
+        if not result or point != result[-1]:
+            result.append(point)
+    return tuple(result)
+
+
+def soften(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
+    """Round corners using Chaikin cuts, then certify the complete result."""
+    for cut in (0.25, 0.12, 0.04):
+        trial = unwrap(points)
+        for _ in range(3):
+            interior = []
+            for a, b in zip(trial, trial[1:]):
+                for t in (cut, 1 - cut):
+                    interior.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+            trial = (trial[0], *interior, trial[-1])
+        candidate = compact(trial)
+        if mask.clear(candidate):
+            return candidate
+    if mask.clear(points):
+        return points
+    raise RouteError("Геометрия маршрута пересекает сушу.")
+
+
+def offset_return(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
+    coordinates = unwrap(points)
+    lengths = [0.0]
+    for a, b in zip(coordinates, coordinates[1:]):
+        lengths.append(lengths[-1] + distance(a, b))
+    for amount in (min(lengths[-1] * 0.022, 30), min(lengths[-1] * 0.008, 10)):
+        trial = [coordinates[0]]
+        for i in range(len(coordinates) - 1):
+            a, b = coordinates[i:i + 2]
+            cos = max(0.1, math.cos(math.radians((a[1] + b[1]) / 2)))
+            dx, dy = (b[0] - a[0]) * cos, b[1] - a[1]
+            norm = math.hypot(dx, dy)
+            for t in (0.25, 0.5, 0.75, 1):
+                position = lengths[i] + t * (lengths[i + 1] - lengths[i])
+                shift = amount * math.sin(math.pi * position / lengths[-1]) / 111
+                trial.append((a[0] + t * (b[0] - a[0]) - shift * dy / (norm * cos),
+                              a[1] + t * dy + shift * dx / norm))
+        candidate = compact(trial)
+        if mask.clear(candidate):
+            return candidate
+    return points
+
+
+class RoutingEngine:
+    def __init__(self, catalog: Catalog | None = None, mask: LandMask | None = None):
+        self.catalog = catalog if catalog is not None else Catalog()
+        self.mask = mask if mask is not None else land_mask()
+        self.graph = setup_M()
+        self.network_ports = {p["port"]: node for node, p in setup_P().nodes(data=True)
+                              if isinstance(p.get("port"), str)}
+        self._edge_clear = lru_cache(maxsize=60_000)(self.mask.clear)
+        self._anchor = lru_cache(maxsize=4096)(self._find_anchor)
+        self._leg = lru_cache(maxsize=2048)(self._route_leg)
+        self._extended_graph = lru_cache(maxsize=1)(self._with_canals)
+
+    def calculate(self, spec: RouteSpec) -> ComputedRoute:
+        ports = tuple(self.catalog.resolve(code) for code in spec.codes)
+        legs = []
+        for i, (start, end) in enumerate(zip(ports, ports[1:]), 1):
+            try:
+                is_return = spec.split is not None and i >= spec.split
+                points = self._leg(start, end, is_return)
+            except RouteError as exc:
+                raise RouteError(f"{start.name} → {end.name}. {exc}") from exc
+            legs.append(Leg(start, end, points))
+        return ComputedRoute(spec, tuple(legs))
+
+    def _find_anchor(self, port: Port) -> XY:
+        if port.approach is not None and self.mask.wet(port.approach):
+            return port.approach
+        network = self.network_ports.get(port.code)
+        exact = [point for point in (network, port.location) if point is not None]
+        for point in exact:
+            if self.mask.wet(point):
+                return point
+        if not exact:
+            raise RouteError(f"Для {port.name} ({port.code}) отсутствуют координаты.")
+        # Find water near the published location. Each selected anchor must have
+        # an uninterrupted connector to the maritime network.
+        center = exact[0]
+        nearest = self._nearest_nodes(center, 20, 130)
+        cos = max(0.15, math.cos(math.radians(center[1])))
+        for radius in (0.5, 1, 2, 4, 8, 15, 25, 40):
+            for degrees in range(0, 360, 15):
+                angle = math.radians(degrees)
+                point = (longitude(center[0] + radius * math.cos(angle) / (111 * cos)),
+                         center[1] + radius * math.sin(angle) / 111)
+                if self.mask.wet(point) and any(self.mask.clear((point, node)) for node in nearest):
+                    return point
+        raise RouteError(f"У {port.name} ({port.code}) не найден подтверждённый подход с воды.")
+
+    def _nearest_nodes(self, point: XY, limit: int, maximum: float, nodes=None) -> list[XY]:
+        ranked = heapq.nsmallest(limit, self.graph if nodes is None else nodes,
+                                key=lambda node: distance(point, node))
+        return [node for node in ranked if distance(point, node) <= maximum]
+
+    def _route_leg(self, start: Port, end: Port, is_return: bool) -> tuple[XY, ...]:
+        a, b = self._anchor(start), self._anchor(end)
+        lane = CHART_LANES.get((start.code, end.code))
+        if lane:
+            points = compact((a, *lane, b))
+            if self.mask.clear(points):
+                return soften(points, self.mask)
+
+        result = searoute.searoute(a, b, append_orig_dest=False, M=self.graph)
+        seeds = compact((a, *result["geometry"]["coordinates"], b))
+        if self.mask.clear(seeds):
+            points = seeds
+        else:
+            points = self._repair(seeds) or self._water_graph(a, b)
+        if not points or not self.mask.clear(points):
+            raise RouteError("Не удалось построить непрерывный маршрут по воде.")
+        if is_return:
+            points = offset_return(points, self.mask)
+        return soften(points, self.mask)
+
+    def _repair(self, points: tuple[XY, ...]) -> tuple[XY, ...] | None:
+        wet_points = [point for point in points if self.mask.wet(point)]
+        if len(wet_points) < 2:
+            return None
+        repaired = [wet_points[0]]
+        blocked = 0
+        for a, b in zip(wet_points, wet_points[1:]):
+            if self.mask.clear((a, b)):
+                repaired.append(b)
+                continue
+            blocked += 1
+            detour = local_detour(a, b, self.mask) if blocked <= 4 else None
+            if detour is None:
+                return None
+            repaired.extend(detour[1:])
+        return tuple(repaired)
+
+    def _water_graph(self, a: XY, b: XY) -> tuple[XY, ...] | None:
+        if a == b:
+            return None
+        graph = self._extended_graph().copy()
+        for endpoint in (a, b):
+            closest = self._nearest_nodes(endpoint, 42, 190, graph)
+            graph.add_node(endpoint)
+            neighbors = (node for node in closest
+                         if node != endpoint and self._edge_clear(tuple(sorted((node, endpoint)))))
+            for node in neighbors:
+                if not graph.has_edge(endpoint, node):
+                    graph.add_edge(endpoint, node)
+
+        def cost(p, q, attributes):
+            if attributes.get("passage") == "northwest" or not self._edge_clear(tuple(sorted((p, q)))):
+                return None
+            return distance(p, q)
+
+        try:
+            return compact(nx.astar_path(graph, a, b, heuristic=distance, weight=cost))
+        except nx.NetworkXNoPath:
+            return None
+
+    def _with_canals(self):
+        graph = nx.Graph(self.graph)
+        lanes = DATA / "canal_lanes.json"
+        if not lanes.is_file():
+            return graph
+        for lines in json.loads(lanes.read_text(encoding="utf-8")).values():
+            canal = nx.Graph()
+            for line in lines:
+                points = compact(line)
+                canal.add_edges_from((a, b) for a, b in zip(points, points[1:])
+                                     if self._edge_clear(tuple(sorted((a, b)))))
+            graph.add_edges_from(canal.edges)
+            for node, degree in canal.degree:
+                if degree != 1:
+                    continue
+                for neighbor in self._nearest_nodes(node, 12, 65):
+                    if node != neighbor and self._edge_clear(tuple(sorted((node, neighbor)))):
+                        graph.add_edge(node, neighbor)
+        return graph
+
+
+def local_detour(a: XY, b: XY, mask: LandMask) -> tuple[XY, ...] | None:
+    """Find a bounded, water-only detour for a blocked coastal segment."""
+    span = distance(a, b)
+    if not 0 < span <= 120:
+        return None
+    end = (a[0] + longitude(b[0] - a[0]), b[1])
+    cos = max(0.15, math.cos(math.radians((a[1] + b[1]) / 2)))
+    vectors = [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]
+    for step, margin in ((max(0.5, span / 35), max(4, span * 0.45)), (0.25, min(9, max(2, span / 8)))):
+        dx, dy = step / (111 * cos), step / 111
+        end_i, end_j = round((end[0] - a[0]) / dx), round((end[1] - a[1]) / dy)
+        pad = math.ceil(margin / step)
+        limits = (min(0, end_i) - pad, max(0, end_i) + pad,
+                  min(0, end_j) - pad, max(0, end_j) + pad)
+        if (limits[1] - limits[0] + 1) * (limits[3] - limits[2] + 1) > 24_000:
+            continue
+        queue = [(span, 0.0, (0, 0))]
+        scores = {(0, 0): 0.0}
+        parent = {}
+        while queue:
+            _, g, cell = heapq.heappop(queue)
+            if g > scores[cell]:
+                continue
+            i, j = cell
+            point = (a[0] + i * dx, a[1] + j * dy)
+            if distance(point, b) <= step * 2 and mask.clear((point, b)):
+                path = [b, point]
+                while cell in parent:
+                    cell = parent[cell]
+                    path.append((a[0] + cell[0] * dx, a[1] + cell[1] * dy))
+                return compact(reversed(path))
+            for di, dj in vectors:
+                u, v = neighbor = (i + di, j + dj)
+                if not (limits[0] <= u <= limits[1] and limits[2] <= v <= limits[3]):
+                    continue
+                target = (a[0] + u * dx, a[1] + v * dy)
+                cost = g + distance(point, target)
+                if cost < scores.get(neighbor, math.inf) and mask.clear((point, target)):
+                    scores[neighbor] = cost
+                    parent[neighbor] = cell
+                    heapq.heappush(queue, (cost + distance(target, b), cost, neighbor))
+    return None

@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+state/
+*.pyc
+*.sqlite*
+data/ports.csv
+data/land.zip
+data/minor.zip
+data/boundaries.zip
+data/canal_water.geojson
+data/canal_lanes.json
+data/*.download

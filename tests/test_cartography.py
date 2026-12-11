@@ -1,0 +1,156 @@
+from io import BytesIO
+
+from PIL import Image
+import pytest
+from shapely.geometry import LineString, box
+
+from marine_route.geography import LandMask, land_mask, wrapped_lines
+from marine_route.model import ComputedRoute, RouteError, RouteSpec
+from marine_route.ports import Catalog, DATA
+from marine_route.render import extent, port_call_labels, render, sanitize_logo
+from marine_route.routing import RoutingEngine, distance, local_detour, soften
+
+
+@pytest.fixture(scope="module")
+def engine():
+    return RoutingEngine()
+
+
+@pytest.fixture(scope="module")
+def control(engine):
+    codes = engine.catalog.sequence("Shanghai-Pusan-Vladivostok-Shanghai")
+    return engine.calculate(RouteSpec("Control", codes, split=3))
+
+
+def test_aliases():
+    catalog = Catalog()
+    assert catalog.sequence("Шанхай → Busan → RU VVO") == ("CNSGH", "KRPUS", "RUVVO")
+    assert catalog.resolve("Busan").name == "Pusan"
+    with pytest.raises(RouteError, match="не найден"):
+        catalog.resolve("Missing fictional port")
+
+
+@pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
+def test_full_directory_disambiguates_ports():
+    catalog = Catalog()
+    assert len(catalog.ports) > 10000
+    with pytest.raises(RouteError, match="неоднозначно"):
+        catalog.resolve("Rotterdam")
+
+
+def test_control_return_uses_three_seas(engine, control):
+    assert [leg.end.name for leg in control.legs] == ["Pusan", "Vladivostok", "Shanghai"]
+    for leg in control.legs:
+        assert engine.mask.clear(leg.points)
+        assert leg.points[0] == leg.start.approach
+        assert leg.points[-1] == leg.end.approach
+    line = LineString(control.legs[-1].points)
+    zones = (box(130, 37, 135, 42), box(128.7, 34.3, 129.6, 35.25),
+             box(122.25, 30, 127.0, 32.2))
+    intersections = [line.intersection(zone) for zone in zones]
+    assert all(not geometry.is_empty for geometry in intersections)
+    positions = [line.project(geometry.representative_point()) for geometry in intersections]
+    assert positions == sorted(positions)
+    endpoints = (control.legs[-1].points[0], control.legs[-1].points[-1])
+    assert not engine.mask.clear(endpoints)
+
+
+def test_gibraltar_strait():
+    mask = land_mask()
+    assert mask.clear(((-5.95, 35.96), (-5.65, 35.96), (-5.32, 35.96), (-5.02, 36.0)))
+    assert not mask.clear(((-5.6, 35.70), (-5.6, 36.12)))
+
+
+@pytest.mark.parametrize(("sequence", "passage", "maximum"), [
+    ("EGPSD;EGSUZ", box(32.29, 30.50, 32.39, 30.81), 200),
+    ("PABLB;PAONX", box(-79.90, 9.10, -79.65, 9.22), 110),
+])
+@pytest.mark.skipif(not all((DATA / name).is_file()
+                            for name in ("ports.csv", "canal_water.geojson", "canal_lanes.json")),
+                    reason="The full port and canal data are optional.")
+def test_real_canals(engine, sequence, passage, maximum):
+    route = engine.calculate(RouteSpec("Canal", engine.catalog.sequence(sequence)))
+    points = route.legs[0].points
+    assert LineString(points).intersects(passage)
+    assert engine.mask.clear(points)
+    assert sum(distance(a, b) for a, b in zip(points, points[1:])) < maximum
+    assert not engine.mask.clear((points[0], points[-1]))
+
+
+@pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
+def test_generic_searoute(engine):
+    route = engine.calculate(RouteSpec("Asia", engine.catalog.sequence("SGSIN;HKHKG")))
+    points = route.legs[0].points
+    assert len(points) > 4
+    assert engine.mask.clear(points)
+
+
+def test_land_repair_and_corner_checks():
+    mask = LandMask([box(-0.15, -0.07, 0.15, 0.07)])
+    a, b = (-0.29, 0), (0.29, 0)
+    assert not mask.clear((a, b))
+    detour = local_detour(a, b, mask)
+    assert detour is not None
+    assert detour[0] == a and detour[-1] == b
+    assert mask.clear(soften(detour, mask))
+    with pytest.raises(RouteError, match="сушу"):
+        soften((a, b), mask)
+
+
+def test_narrow_canal_uses_water_polygon_and_rechecks_smoothing():
+    barrier = box(-0.4, -0.3, 0.4, 0.3)
+    vertices = ((-0.7, -0.15), (-0.2, -0.15), (-0.2, 0.11), (0.7, 0.11))
+    channel = LineString(vertices).buffer(0.001)
+    assert not LandMask([barrier]).clear(vertices)
+    mask = LandMask([barrier], open_water=[channel])
+    assert mask.clear(vertices)
+    assert soften(vertices, mask) == vertices
+    assert not mask.clear((vertices[0], vertices[-1]))
+
+
+def test_antimeridian_checks_both_sides():
+    route = ((179.3, 25), (-179.3, 25))
+    pieces = list(wrapped_lines(route))
+    assert len(pieces) == 2
+    assert sum(line.length for line in pieces) == pytest.approx(1.4)
+    assert LandMask([box(-2, 20, 2, 30)]).clear(route)
+    assert not LandMask([box(-179.9, 24, -179.7, 26)]).clear(route)
+    assert not LandMask([box(179.7, 24, 179.9, 26)]).clear(route)
+
+
+@pytest.mark.parametrize(("fmt", "magic"), [("png", b"\x89PNG"), ("svg", b"<?xml"), ("pdf", b"%PDF-")])
+def test_export_formats(engine, control, fmt, magic):
+    data = render((control,), engine.mask, fmt)
+    assert data.startswith(magic)
+    assert len(data) > 20000
+    if fmt == "png":
+        image = Image.open(BytesIO(data))
+        assert image.size == (2048, 1280)
+
+
+def test_extent_multiple_routes(control):
+    center, limits, ratio = extent((control, control))
+    assert 121 < center < 132
+    assert limits[0] < -7 and limits[1] > 7 and ratio >= 1
+
+
+def test_closed_route_shows_its_start_port_once(control):
+    labels = port_call_labels((control,))
+    assert labels["CNSGH"] == "1 · Shanghai"
+    assert labels["KRPUS"] == "2 · Pusan"
+    assert labels["RUVVO"] == "3 · Vladivostok"
+    assert port_call_labels((control, control))["CNSGH"] == "A1, B1 · Shanghai"
+
+
+def test_open_route_keeps_the_number_for_its_final_port(control):
+    open_route = ComputedRoute(RouteSpec("Open service", control.spec.codes[:-1]), control.legs[:-1])
+    assert port_call_labels((open_route,))["RUVVO"] == "3 · Vladivostok"
+
+
+def test_logo_validation():
+    original = BytesIO()
+    Image.new("RGB", (800, 100), "#183554").save(original, "JPEG")
+    logo = Image.open(BytesIO(sanitize_logo(original.getvalue())))
+    assert logo.format == "PNG" and logo.size == (600, 75)
+    with pytest.raises(RouteError, match="PNG или JPEG"):
+        sanitize_logo(b"not an image")

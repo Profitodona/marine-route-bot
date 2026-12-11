@@ -1,0 +1,14 @@
+services:
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file: .env
+    environment:
+      DATABASE_PATH: /state/routes.sqlite3
+    volumes:
+      - route_state:/state
+
+volumes:
+  route_state:

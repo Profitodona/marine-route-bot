@@ -1,0 +1,72 @@
+# Marine Route Bot
+
+A Telegram bot that turns a sequence of ports into schematic maritime service maps in PNG, SVG, or PDF. Port-call numbers show the sequence on the map. Parallel lines clarify shared corridors, and arrowheads repeat along longer legs. A closed route displays its starting port once as stop 1. Maps are for presentations and commercial materials. They are unsuitable for navigation.
+
+[Документация на русском](README.md)
+
+## Run on a server
+
+Install Python 3.12, Docker Engine, and Docker Compose. Set up the coastlines and local environment file from the project directory.
+
+```bash
+python3.12 scripts/download_basemap.py
+cp .env.example .env
+chmod 600 .env
+```
+
+Set `BOT_TOKEN` to your BotFather token. Use comma-separated numeric IDs in `ALLOWED_TELEGRAM_IDS`, or set `PUBLIC_ACCESS=true` to accept anyone in private chats. Keep one polling instance per token. [BotFather](https://t.me/BotFather)
+
+```bash
+docker compose config --quiet
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+Routes and logos live in SQLite in the `route_state` Docker volume. Long polling requires outbound HTTPS to Telegram.
+
+## Use the bot
+
+Send `Shanghai-Pusan-Vladivostok-Shanghai` for the bundled demo. Ports can be separated by commas, arrows, line breaks, or hyphens. Use commas when a port name contains a hyphen, and use UN/LOCODE for ambiguous names once you have imported the full catalog.
+
+| Command | Action |
+|---|---|
+| `/show` | List numbered ports of the current route |
+| `/add 2 Busan` | Insert a port at position 2 |
+| `/remove 2` and `/move 3 2` | Remove or reorder a port |
+| `/split 3` | Set port 3 as the boundary between the outbound and return legs |
+| `/style #142E57 2.2 #607D88` | Set the outbound color, line width in points, and return color |
+| `/export svg` | Export to PNG, SVG, or PDF |
+| `/save Pacific Service`, `/list`, `/open 1` | Save, list, and reopen routes |
+| `/map 1 2 pdf` | Combine saved routes on one map |
+| File or photo captioned `/logo` | Add a PNG or JPEG logo up to 5 MB |
+
+Use `/help` for all commands. You can save the current draft again under the same name to update a saved route.
+
+## Use the mapping engine locally
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python scripts/download_basemap.py
+python -m pytest -q
+python -m marine_route "Shanghai-Pusan-Vladivostok-Shanghai" -o sample.png
+```
+
+On Windows, use `py -3.12 -m venv .venv` and run Python through `.venv/Scripts/python.exe`. The CLI accepts `--split`, `--color`, `--return-color`, `--width`, and `--logo`.
+
+## Routing and data
+
+- SeaRoute proposes paths, and Shapely checks them against the shoreline after any repair and smoothing. The renderer rechecks display offsets before using them. Cartopy and Matplotlib handle map projection and rendering. [SeaRoute](https://pypi.org/project/searoute/1.4.3/)
+- The base shoreline uses Natural Earth 1:10m Land, Minor Islands, and Admin 0 Boundary Lines. The downloader checks the archive checksums. [Natural Earth](https://www.naturalearthdata.com/downloads/10m-physical-vectors/)
+- The repository includes a three-port demo catalog. To use the full catalog, obtain a UN/LOCODE archive on the provider's terms and run `python scripts/import_locode.py unlocode-latest.zip data/ports.csv`. [UNECE publications](https://unlocode.unece.org/publications/) · [Terms of use](https://unlocode.unece.org/terms/)
+- Optional Suez and Panama Canal water areas and lane centerlines use OpenStreetMap data © OpenStreetMap contributors, ODbL. Install `osmium` and run `python scripts/import_canal_water.py --suez egypt.osm.pbf --panama panama.osm.pbf data/canal_water.geojson --lanes data/canal_lanes.json` with Geofabrik extracts. Tests requiring full port and canal data are skipped when the files are absent. [OpenStreetMap copyright](https://www.openstreetmap.org/copyright) · [Egypt](https://download.geofabrik.de/africa/egypt.html) · [Panama](https://download.geofabrik.de/central-america/panama.html)
+
+## Planned
+
+Natural-language editing alongside the existing slash commands.
+
+- “Add Ningbo between Shanghai and Pusan.”
+- “Remove Ningbo” or “Zoom in a little.”
+- “Show two routes on the same map.”
+- “Name the outbound leg Eastbound and the return leg Westbound. Use a different color for each.”

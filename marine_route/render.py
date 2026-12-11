@@ -1,0 +1,204 @@
+from io import BytesIO
+import math
+import warnings
+
+import cartopy.crs as ccrs
+import matplotlib
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+from matplotlib.transforms import Bbox
+import numpy as np
+from PIL import Image, UnidentifiedImageError
+from shapely.geometry import LineString, MultiPolygon, box
+
+from .arrows import Track, place_arrows
+from .geography import LandMask, longitude, wrapped_lines
+from .lanes import separate_tracks
+from .model import ComputedRoute, RouteError
+
+FORMATS = ("png", "svg", "pdf")
+WATER = "#bdd9de"
+COAST = "#76c7d7"
+PORT = "#142e57"
+TEXT = "#17262d"
+
+
+def sanitize_logo(contents: bytes) -> bytes:
+    if len(contents) > 5_000_000:
+        raise RouteError("Размер логотипа превышает 5 МБ.")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(contents), formats=("PNG", "JPEG")) as image:
+                if image.width * image.height > 8_000_000:
+                    raise RouteError("Логотип слишком большой. Максимум — 8 Мп.")
+                image.thumbnail((600, 240))
+                output = BytesIO()
+                image.convert("RGBA").save(output, format="PNG")
+                return output.getvalue()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError,
+            Image.DecompressionBombWarning) as exc:
+        raise RouteError("Логотип должен быть изображением PNG или JPEG.") from exc
+
+
+def extent(routes: tuple[ComputedRoute, ...]):
+    points = [point for route in routes for leg in route.legs for point in leg.points]
+    xs = sorted({x % 360 for x, _ in points})
+    gaps = [b - a for a, b in zip(xs, (*xs[1:], xs[0] + 360))]
+    gap = max(range(len(gaps)), key=gaps.__getitem__)
+    width = max(360 - gaps[gap], 0.1)
+    center = longitude(xs[(gap + 1) % len(xs)] + width / 2)
+    south, north = min(y for _, y in points), max(y for _, y in points)
+    middle = (north + south) / 2
+    ratio = max(0.35, math.cos(math.radians(middle)))
+    height = max(0.25, north - south)
+    height = min(180, max(height * 1.31, width * 1.16 * ratio / 1.6))
+    west_east = min(180, max(width * 0.58, height * 0.8 / ratio))
+    bottom = max(-90, min(90 - height, middle - height / 2))
+    return center, (-west_east, west_east, bottom, bottom + height), 1 / ratio
+
+
+def legend_rows(route: ComputedRoute, multiple: bool):
+    legs, spec = route.legs, route.spec
+    names = (legs[0].start.name, *(leg.end.name for leg in legs))
+    prefix = f"{spec.name}  |  " if multiple else ""
+    if spec.split is None:
+        groups = [(spec.color, prefix, names)]
+    else:
+        groups = [(spec.color, prefix + "Outbound  |  ", names[:spec.split]),
+                  (spec.return_color, prefix + "Return  |  ", names[spec.split - 1:])]
+    for color, label, ports in groups:
+        stops = ports if len(ports) <= 5 else (*ports[:2], "…", *ports[-2:])
+        text = label + " – ".join(stops)
+        yield Line2D([], [], color=color, lw=spec.width), text if len(text) <= 94 else text[:91] + "…"
+
+
+def port_call_labels(routes: tuple[ComputedRoute, ...]) -> dict[str, str]:
+    calls = {}
+    for i, route in enumerate(routes):
+        prefix = chr(ord("A") + i) if len(routes) > 1 else ""
+        stops = (route.legs[0].start, *(leg.end for leg in route.legs))
+        if stops[-1].code == stops[0].code:
+            stops = stops[:-1]
+        for number, port in enumerate(stops, 1):
+            _, visits = calls.setdefault(port.code, (port.name, []))
+            visits.append(f"{prefix}{number}")
+    return {code: f"{', '.join(visits)} · {name}" for code, (name, visits) in calls.items()}
+
+
+def annotate_ports(ax, renderer, ports, occupied, tracks):
+    positions = [(-10, -9), (10, 9), (-10, 9), (10, -9), (0, 15), (0, -16)]
+    positions += [(x * scale, y * scale) for scale in (2, 3.4) for x, y in positions[:6]]
+    for name, x, y in ports.values():
+        point = ax.transData.transform((x, y))
+        candidates = sorted(positions, key=lambda offset:
+                            (point[0] - ax.bbox.x0 > ax.bbox.width / 2) != (offset[0] > 0))
+        for dx, dy in candidates:
+            text = ax.annotate(name, (x, y), xytext=(dx, dy), textcoords="offset points",
+                               ha="right" if dx < 0 else "left" if dx > 0 else "center",
+                               va="top" if dy < 0 else "bottom", color=TEXT,
+                               fontsize=11, zorder=7, parse_math=False)
+            bounds = text.get_window_extent(renderer).expanded(1.08, 1.15)
+            footprint = box(bounds.x0 - 3, bounds.y0 - 3, bounds.x1 + 3, bounds.y1 + 3)
+            if (ax.bbox.contains(bounds.x0, bounds.y0) and ax.bbox.contains(bounds.x1, bounds.y1)
+                    and not any(bounds.overlaps(other) for other in occupied)
+                    and not any(track.intersects(footprint) for track in tracks)):
+                occupied.append(bounds)
+                break
+            text.remove()
+        else:
+            # Keep the location identifiable when the port cluster is very dense.
+            ax.annotate(name, (x, y), xytext=(5, 5), textcoords="offset points",
+                        fontsize=7, color=TEXT, zorder=7, clip_on=True, parse_math=False,
+                        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 1})
+
+
+def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: bytes | None = None) -> bytes:
+    if fmt not in FORMATS or not routes:
+        raise RouteError("Укажите маршрут и один из форматов PNG, SVG, PDF.")
+    center, limits, aspect = extent(routes)
+    west, east, south, north = limits
+    slabs = [(max(-180, center + west + offset), min(180, center + east + offset))
+             for offset in (-360, 0, 360)]
+    visible = (box(-180, south, 180, north) if east - west >= 360 else
+               MultiPolygon([box(left, south, right, north) for left, right in slabs if left < right]))
+    land = mask.tree.geometries[mask.tree.query(visible)]
+    water = mask.water_tree.geometries[mask.water_tree.query(visible)]
+    with matplotlib.rc_context({"path.simplify": False, "svg.fonttype": "path",
+                                "pdf.fonttype": 42, "text.parse_math": False}):
+        figure = Figure(figsize=(12.8, 8), dpi=160, facecolor="white")
+        canvas = FigureCanvasAgg(figure)
+        shifted = ccrs.PlateCarree(central_longitude=center)
+        geographic = ccrs.PlateCarree()
+        ax = figure.add_axes((0, 0, 1, 1), projection=shifted, facecolor=WATER)
+        ax.set_xlim(limits[:2])
+        ax.set_ylim(limits[2:])
+        ax.set_aspect(aspect, adjustable="box")
+        ax.apply_aspect()
+        ax.spines["geo"].set_visible(False)
+        ax.add_geometries(land, geographic, facecolor="white", edgecolor=COAST,
+                          linewidth=0.42, zorder=1)
+        borders = [border for border in mask.boundaries if visible.intersects(border)]
+        ax.add_geometries(borders, geographic, facecolor="none", edgecolor=COAST,
+                          linewidth=0.41, zorder=2)
+        if len(water):
+            ax.add_geometries(water, geographic, facecolor=WATER, edgecolor="none", zorder=3)
+
+        tracks = []
+        ports = {}
+        labels_by_port = port_call_labels(routes)
+        for route in routes:
+            for i, leg in enumerate(route.legs, 1):
+                spec = route.spec
+                returning = spec.split is not None and i >= spec.split
+                color = spec.return_color if returning else spec.color
+                for line in wrapped_lines(leg.points, center):
+                    screen = LineString(ax.transData.transform(np.asarray(line.coords)))
+                    tracks.append(Track(screen, color, spec.width))
+                for port, (x, y) in ((leg.start, leg.points[0]), (leg.end, leg.points[-1])):
+                    ports[port.code] = labels_by_port[port.code], longitude(x - center), y
+        from_screen = ax.transData.inverted()
+        tracks = separate_tracks(tracks, from_screen, mask, center)
+        for track in tracks:
+            line = from_screen.transform(np.asarray(track.line.coords))
+            ax.plot(*line.T, color=track.color, lw=track.width, solid_capstyle="round",
+                    solid_joinstyle="round", zorder=4)
+        ax.scatter([x for _, x, _ in ports.values()], [y for _, _, y in ports.values()],
+                   s=36, color=PORT, edgecolor="white", linewidths=0.8, zorder=6)
+
+        rows = [row for route in routes for row in legend_rows(route, len(routes) > 1)]
+        handles, labels = zip(*rows)
+        legend = ax.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.035, 0.965),
+                           facecolor="white", edgecolor="none", framealpha=0.94,
+                           fontsize=10 if len(rows) < 7 else 8.5,
+                           borderpad=0.9, labelspacing=0.65, handlelength=3.0, labelcolor=TEXT)
+        credit = "Natural Earth"
+        if len(water):
+            credit += "  •  © OpenStreetMap contributors"
+        footer = ax.text(0.025, 0.025, credit + "  •  Schematic service map · Not for navigation",
+                         transform=ax.transAxes, fontsize=7.5, color="#456675", zorder=8,
+                         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.84, "pad": 3})
+        mark = None
+        if logo:
+            with Image.open(BytesIO(logo)) as image:
+                size = min(140 / image.width, 48 / image.height)
+                source = OffsetImage(np.array(image.convert("RGBA")), zoom=size)
+            mark = AnnotationBbox(source, (0.965, 0.955), xycoords="axes fraction",
+                                  box_alignment=(1, 1), frameon=False, zorder=9)
+            ax.add_artist(mark)
+
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        occupied = [item.get_window_extent(renderer) for item in (legend, footer, mark) if item is not None]
+        for _, x, y in ports.values():
+            u, v = ax.transData.transform((x, y))
+            occupied.append(Bbox.from_extents(u - 8, v - 8, u + 8, v + 8))
+        place_arrows(ax, tracks, mask, center, occupied)
+        annotate_ports(ax, renderer, ports, occupied, [track.line for track in tracks])
+
+        output = BytesIO()
+        figure.savefig(output, format=fmt)
+        figure.clear()
+        return output.getvalue()
