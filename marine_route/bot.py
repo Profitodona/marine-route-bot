@@ -22,6 +22,7 @@ from .storage import Storage
 LOG = logging.getLogger(__name__)
 HELP = """Отправьте порты через дефис, запятую или стрелку.
 Shanghai-Pusan-Vladivostok-Shanghai
+Название прибрежного города тоже подходит. Shanghai → Xingang/Tianjin → Pusan
 
 /show — показать текущий маршрут
 /add 2 Busan — вставить порт в позицию 2

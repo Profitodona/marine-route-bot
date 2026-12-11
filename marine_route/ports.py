@@ -7,7 +7,15 @@ import unicodedata
 from .model import Port, RouteError
 
 DATA = Path(__file__).resolve().parents[1] / "data"
-PREFERRED_NAMES = {"shanghai": "CNSGH", "pusan": "KRPUS", "busan": "KRPUS", "vladivostok": "RUVVO"}
+PREFERRED_NAMES = {
+    "shanghai": "CNSGH",
+    "pusan": "KRPUS",
+    "busan": "KRPUS",
+    "vladivostok": "RUVVO",
+    "tianjin": "CNTXG",
+    "tianjinport": "CNTXG",
+    "xingang": "CNTXG",
+}
 
 # Water-side map anchors for the control ports. The directory's coordinate
 # locates the trade location and is often on shore or inland.
@@ -15,6 +23,9 @@ OVERRIDES = {
     "CNSGH": ("Shanghai", (121.950, 31.300), ("Шанхай", "Shanghai Port")),
     "KRPUS": ("Pusan", (129.109, 35.075), ("Busan", "Пусан", "Бусан", "Busan Port")),
     "RUVVO": ("Vladivostok", (131.845, 43.110), ("Владивосток", "Vladivostok Port")),
+    "CNTXG": ("Tianjin (Xingang)", (117.676003, 38.913717),
+              ("Xingang", "Tianjin", "Tianjin Port", "Xingang Port", "Tianjin Xin Gang",
+               "Xingang (Tianjin)", "Tientsin", "Тяньцзинь", "Синьган", "天津", "天津新港")),
     "CNYTN": ("Yantian", None, ("Яньтянь",)),
     "SGSIN": ("Singapore", None, ("Сингапур",)),
     "HKHKG": ("Hong Kong", None, ("Hongkong", "Гонконг")),
@@ -32,6 +43,12 @@ def key(text: str) -> str:
     return "".join(char for char in value if char.isalnum())
 
 
+def short_port_name(name: str) -> str:
+    name = re.split(r"[,()]", name, maxsplit=1)[0].strip()
+    name = re.sub(r"^(?:port of|порт)\s+", "", name, flags=re.IGNORECASE)
+    return re.sub(r"\s+(?:port|pt|harbou?r)$", "", name, flags=re.IGNORECASE)
+
+
 class Catalog:
     def __init__(self, path: Path | None = None):
         if path is None:
@@ -40,6 +57,7 @@ class Catalog:
                 path = DATA / "demo_ports.csv"
         self.ports: dict[str, Port] = {}
         self.index: dict[str, set[str]] = defaultdict(set)
+        self.short_index: dict[str, set[str]] = defaultdict(set)
         with path.open(encoding="utf-8", newline="") as stream:
             for row in csv.DictReader(stream):
                 code = row["code"]
@@ -49,15 +67,37 @@ class Catalog:
                 for alias in (name, row["name"], row["ascii"], *aliases):
                     if alias:
                         self.index[key(alias)].add(code)
+                        short = key(short_port_name(alias))
+                        if short and short != key(alias):
+                            self.short_index[short].add(code)
 
-    def resolve(self, text: str) -> Port:
-        normalized = key(text)
+    def _codes_for_key(self, normalized: str) -> set[str]:
         if normalized.upper() in self.ports:
-            return self.ports[normalized.upper()]
+            return {normalized.upper()}
         preferred = PREFERRED_NAMES.get(normalized)
         if preferred is not None and preferred in self.ports:
-            return self.ports[preferred]
-        matches = sorted(self.index.get(normalized, ()))
+            return {preferred}
+        return self.index.get(normalized) or self.short_index.get(normalized, set())
+
+    def _match(self, text: str) -> set[str]:
+        return self._codes_for_key(key(text)) or self._codes_for_key(key(short_port_name(text)))
+
+    def resolve(self, text: str) -> Port:
+        codes = self._match(text)
+        if not codes and "/" in text:
+            parts = [part.strip() for part in text.split("/")]
+            if any(not part for part in parts):
+                raise RouteError("По обе стороны «/» укажите название одного и того же порта.")
+            aliases = [self._match(part) for part in parts]
+            if all(aliases):
+                codes = set.intersection(*aliases)
+                if not codes:
+                    raise RouteError("Через «/» указываются названия одного порта. "
+                                     "Для отдельных остановок используйте «→».")
+            else:
+                missing = next(part for part, found in zip(parts, aliases) if not found)
+                raise RouteError(f"Порт «{missing}» не найден. Проверьте название или используйте UN/LOCODE.")
+        matches = sorted(codes)
         if len(matches) == 1:
             return self.ports[matches[0]]
         if matches:

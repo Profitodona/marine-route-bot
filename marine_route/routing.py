@@ -222,7 +222,9 @@ class RoutingEngine:
 def local_detour(a: XY, b: XY, mask: LandMask) -> tuple[XY, ...] | None:
     """Find a bounded, water-only detour for a blocked coastal segment."""
     span = distance(a, b)
-    if not 0 < span <= 120:
+    # Some coarse SeaRoute edges span 200 km near the Korean archipelago.
+    # The grid below also limits the number of cells searched for a detour.
+    if not 0 < span <= 220:
         return None
     end = (a[0] + longitude(b[0] - a[0]), b[1])
     cos = max(0.15, math.cos(math.radians((a[1] + b[1]) / 2)))

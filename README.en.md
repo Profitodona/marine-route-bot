@@ -28,6 +28,8 @@ Routes and logos live in SQLite in the `route_state` Docker volume. Long polling
 
 Send `Shanghai-Pusan-Vladivostok-Shanghai` for the bundled demo. Ports can be separated by commas, arrows, line breaks, or hyphens. Use commas when a port name contains a hyphen, and use UN/LOCODE for ambiguous names once you have imported the full catalog.
 
+You can use a coastal city's name or combine it with its port name. `Shanghai → Xingang/Tianjin → Pusan` has three stops, and either `Xingang` or `Tianjin` resolves to the seaport `CNTXG`. The full catalog also accepts short city names such as `Nagoya` and `Jakarta`. [CMA CGM terminal directory](https://www.cma-cgm.com/assets/public/documents/Service%20Details%20Booklet_16.pdf#page=98)
+
 | Command | Action |
 |---|---|
 | `/show` | List numbered ports of the current route |
@@ -59,7 +61,7 @@ On Windows, use `py -3.12 -m venv .venv` and run Python through `.venv/Scripts/p
 
 - SeaRoute proposes paths, and Shapely checks them against the shoreline after any repair and smoothing. The renderer rechecks display offsets before using them. Cartopy and Matplotlib handle map projection and rendering. [SeaRoute](https://pypi.org/project/searoute/1.4.3/)
 - The base shoreline uses Natural Earth 1:10m Land, Minor Islands, and Admin 0 Boundary Lines. The downloader checks the archive checksums. [Natural Earth](https://www.naturalearthdata.com/downloads/10m-physical-vectors/)
-- The repository includes a three-port demo catalog. To use the full catalog, obtain a UN/LOCODE archive on the provider's terms and run `python scripts/import_locode.py unlocode-latest.zip data/ports.csv`. [UNECE publications](https://unlocode.unece.org/publications/) · [Terms of use](https://unlocode.unece.org/terms/)
+- The repository includes a demo catalog for Shanghai, Pusan, Vladivostok, and Tianjin. To use the full catalog, obtain a UN/LOCODE archive on the provider's terms and run `python scripts/import_locode.py unlocode-latest.zip data/ports.csv`. [UNECE publications](https://unlocode.unece.org/publications/) · [Terms of use](https://unlocode.unece.org/terms/)
 - Optional Suez and Panama Canal water areas and lane centerlines use OpenStreetMap data © OpenStreetMap contributors, ODbL. Install `osmium` and run `python scripts/import_canal_water.py --suez egypt.osm.pbf --panama panama.osm.pbf data/canal_water.geojson --lanes data/canal_lanes.json` with Geofabrik extracts. Tests requiring full port and canal data are skipped when the files are absent. [OpenStreetMap copyright](https://www.openstreetmap.org/copyright) · [Egypt](https://download.geofabrik.de/africa/egypt.html) · [Panama](https://download.geofabrik.de/central-america/panama.html)
 
 ## Planned

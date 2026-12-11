@@ -30,12 +30,50 @@ def test_aliases():
         catalog.resolve("Missing fictional port")
 
 
+@pytest.mark.parametrize("name", ("Tianjin", "Xingang", "Xingang/Tianjin", "Tianjin / Xingang",
+                                  "Тяньцзинь", "Синьган / Тяньцзинь", "CN TXG"))
+def test_tianjin_names_resolve_to_the_same_maritime_port(name):
+    port = Catalog(path=DATA / "demo_ports.csv").resolve(name)
+    assert port.code == "CNTXG"
+    assert port.name == "Tianjin (Xingang)"
+
+
+def test_alternate_names_with_slash_are_one_stop():
+    catalog = Catalog(path=DATA / "demo_ports.csv")
+    assert catalog.sequence("Shanghai-Xingang/Tianjin-Pusan") == ("CNSGH", "CNTXG", "KRPUS")
+    with pytest.raises(RouteError, match="названия одного порта"):
+        catalog.resolve("Shanghai/Pusan")
+
+
 @pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
 def test_full_directory_disambiguates_ports():
     catalog = Catalog()
     assert len(catalog.ports) > 10000
     with pytest.raises(RouteError, match="неоднозначно"):
         catalog.resolve("Rotterdam")
+    assert catalog.resolve("Rotterdam/NLRTM").code == "NLRTM"
+    assert catalog.resolve("Nagoya").code == "JPNGO"
+    assert catalog.resolve("Jakarta").code == "IDJKT"
+    assert catalog.resolve("Port of Jakarta").code == "IDJKT"
+    assert catalog.resolve("CNTNJ").code == "CNTNJ"
+    assert catalog.resolve("CNXGA").code == "CNXGA"
+
+
+def test_tianjin_city_stop_has_a_water_approach(engine):
+    codes = engine.catalog.sequence("Shanghai → Xingang/Tianjin → Pusan")
+    route = engine.calculate(RouteSpec("Tianjin service", codes))
+    incoming, outgoing = route.legs
+    assert incoming.end.code == outgoing.start.code == "CNTXG"
+    assert incoming.points[-1] == outgoing.points[0]
+    assert all(engine.mask.clear(leg.points) for leg in route.legs)
+    assert sum(distance(a, b) for a, b in zip(outgoing.points, outgoing.points[1:])) < 1600
+
+
+def test_tianjin_links_to_vladivostok_around_korea(engine):
+    codes = engine.catalog.sequence("Vladivostok → Tianjin")
+    leg, = engine.calculate(RouteSpec("Bohai service", codes)).legs
+    assert engine.mask.clear(leg.points)
+    assert LineString(leg.points).intersects(box(128.7, 34.3, 129.6, 35.25))
 
 
 def test_control_return_uses_three_seas(engine, control):

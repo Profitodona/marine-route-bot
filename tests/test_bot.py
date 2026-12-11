@@ -107,8 +107,8 @@ def test_dispatcher_routes_commands_without_a_live_token(tmp_path, monkeypatch, 
         assert database.draft(42).split == 3
         await send(42, "/save Asia", 3)
         saved = database.list_routes(42)[0][0]
-        await send(42, "/add 2 Vladivostok", 4)
-        assert database.draft(42).codes[1] == "RUVVO"
+        await send(42, "/add 2 Xingang/Tianjin", 4)
+        assert database.draft(42).codes[1] == "CNTXG"
         await send(42, "/style #224466 3.2 #446688", 5)
         assert database.draft(42).width == 3.2
         await send(42, "/export svg", 6)
