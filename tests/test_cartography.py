@@ -2,13 +2,13 @@ from io import BytesIO
 
 from PIL import Image
 import pytest
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Point, box
 
 from marine_route.geography import LandMask, land_mask, wrapped_lines
 from marine_route.model import ComputedRoute, RouteError, RouteSpec
 from marine_route.ports import Catalog, DATA
 from marine_route.render import extent, port_call_labels, render, sanitize_logo
-from marine_route.routing import RoutingEngine, distance, local_detour, soften
+from marine_route.routing import RoutingEngine, _shorten_port_approach, distance, local_detour, soften
 
 
 @pytest.fixture(scope="module")
@@ -154,6 +154,31 @@ def test_smoothing_keeps_the_short_side_of_the_antimeridian():
     points = ((179.2, 25), (179.7, 25.008), (-179.7, 24.995), (-179.2, 25))
     mask = LandMask([box(-2, 20, 2, 30)])
     assert soften(points, mask) == (points[0], points[-1])
+
+
+def test_harbor_shortcut_replaces_a_backtrack_when_the_chord_is_clear():
+    points = ((0, 0), (0.30, 0), (0.30, 0.20), (0.05, 0.20), (0.05, .75), (1.60, .75))
+    result = _shorten_port_approach(points, LandMask([]))
+    assert result == (points[0], points[-2], points[-1])
+
+
+def test_harbor_shortcut_does_not_cut_across_an_island():
+    points = ((0, 0), (0.50, 0), (0.50, .65), (.08, .65), (.08, .9))
+    mask = LandMask([box(.02, .12, .36, .57)])
+    assert mask.clear(points)
+    assert _shorten_port_approach(points, mask) == points
+
+
+@pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
+def test_vostochny_leg_enters_port_without_passing_and_returning(engine):
+    codes = engine.catalog.sequence("Pusan-Vladivostok-Vostochny-Shanghai")
+    northbound, approach, return_leg = engine.calculate(RouteSpec("Port approach", codes, split=3)).legs
+    assert all(engine.mask.clear(leg.points) for leg in (northbound, approach, return_leg))
+    incoming, leaving = LineString(approach.points), LineString(return_leg.points)
+    assert incoming.is_simple
+    assert incoming.intersection(leaving).equals(Point(approach.points[-1]))
+    assert not LineString(northbound.points).intersects(leaving)
+    assert sum(distance(a, b) for a, b in zip(approach.points, approach.points[1:])) < 215
 
 
 def test_narrow_canal_uses_water_polygon_and_rechecks_smoothing():

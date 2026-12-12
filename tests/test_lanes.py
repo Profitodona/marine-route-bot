@@ -3,7 +3,7 @@ from shapely.geometry import LineString, Point, box
 
 from marine_route.arrows import Track
 from marine_route.geography import LandMask
-from marine_route.lanes import separate_tracks
+from marine_route.lanes import _join_port_approaches, separate_tracks
 
 
 TRACK = LineString([(30, 150), (370, 150)])
@@ -55,3 +55,25 @@ def test_crossing_at_a_large_angle_does_not_create_parallel_lanes():
     tracks = tracks_for(LandMask([]), TRACK, across)
     assert tracks[0].equals_exact(TRACK, 1e-8)
     assert tracks[1].equals_exact(across, 1e-8)
+
+
+def test_rejoining_port_tracks_share_the_approach_and_keep_their_direction():
+    first = LineString([(30, 150), (58, 150), (95, 166), (135, 142), (280, 135)])
+    second = LineString([(280, 230), (135, 193), (95, 166), (55, 132), (30, 150)])
+    tracks = [Track(first, "#142e57", 2.2), Track(second, "#607d88", 2.2)]
+    for_polyline = _join_port_approaches(tracks, TO_GEOGRAPHY, LandMask([]), 0)
+    outgoing, incoming = (track.line for track in for_polyline)
+    assert outgoing.coords[0] == incoming.coords[-1] == (30, 150)
+    assert outgoing.coords[-1] == first.coords[-1]
+    assert incoming.coords[0] == second.coords[0]
+    assert outgoing.intersection(incoming).length > 65
+    assert (55, 132) not in incoming.coords
+
+
+def test_port_tracks_keep_an_independent_crossing_farther_offshore():
+    first = LineString([(30, 150), (160, 170), (280, 150)])
+    second = LineString([(30, 150), (120, 115), (160, 170), (280, 235)])
+    tracks = [Track(first, "#142e57", 2.2), Track(second, "#607d88", 2.2)]
+    updated = _join_port_approaches(tracks, TO_GEOGRAPHY, LandMask([]), 0)
+    assert updated[0].line.equals_exact(first, 1e-8)
+    assert updated[1].line.equals_exact(second, 1e-8)

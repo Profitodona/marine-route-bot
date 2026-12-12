@@ -7,6 +7,7 @@ import networkx as nx
 import numpy as np
 import searoute
 from searoute.searoute import setup_M, setup_P
+from shapely.geometry import LineString
 
 from .geography import LandMask, land_mask, longitude, unwrap
 from .model import ComputedRoute, Leg, Port, RouteError, RouteSpec, XY
@@ -26,6 +27,12 @@ CHART_LANES: dict[tuple[str, str], tuple[XY, ...]] = {
                          (129.57, 35.27), (129.29, 34.77), (129.07, 34.35),
                          (128.23, 33.58), (126.51, 32.38), (124.42, 31.27),
                          (122.80, 30.91), (122.29, 31.03)),
+    ("RUVYP", "CNSGH"): ((133.0, 42.73), (132.94, 42.61), (132.83, 42.23), (132.61, 41.70),
+                         (132.48, 40.64), (132.15, 39.29), (131.45, 37.31),
+                         (130.75, 35.80), (130.39, 35.04), (129.96, 34.61),
+                         (129.74, 34.31), (129.51, 33.94), (129.06, 33.67),
+                         (128.23, 33.58), (126.51, 32.38),
+                         (124.42, 31.27), (122.80, 30.91), (122.29, 31.03)),
 }
 
 
@@ -116,6 +123,37 @@ def soften(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
     return candidate if mask.clear(candidate) else points
 
 
+def _shorten_port_approach(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
+    """Skip a harbor overshoot when a direct approach is short and clear."""
+    origin = points[0]
+    traveled = 0.0
+    best, saved = points, 0.0
+    for index, (a, b) in enumerate(zip(points, points[1:]), 1):
+        traveled += distance(a, b)
+        if traveled > 210:
+            break
+        direct = distance(origin, b)
+        saving = traveled - direct
+        if direct > 100 or saving < max(2, 0.12 * traveled) or saving <= saved:
+            continue
+        if not mask.clear((origin, b)):
+            continue
+        shortcut = (origin, *points[index:])
+        if LineString(unwrap(shortcut)).is_simple:
+            best, saved = shortcut, saving
+    return best
+
+
+def _finish_leg(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
+    smoothed = soften(points, mask)
+    outbound = _shorten_port_approach(smoothed, mask)
+    shortened = _shorten_port_approach(outbound[::-1], mask)[::-1]
+    if shortened == smoothed:
+        return smoothed
+    polished = soften(shortened, mask)
+    return polished if LineString(unwrap(polished)).is_simple else shortened
+
+
 def offset_return(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
     coordinates = unwrap(points)
     lengths = [0.0]
@@ -198,7 +236,7 @@ class RoutingEngine:
         if lane:
             points = compact((a, *lane, b))
             if self.mask.clear(points):
-                return soften(points, self.mask)
+                return _finish_leg(points, self.mask)
 
         result = searoute.searoute(a, b, append_orig_dest=False, M=self.graph)
         seeds = compact((a, *result["geometry"]["coordinates"], b))
@@ -210,7 +248,7 @@ class RoutingEngine:
             raise RouteError("Не удалось построить непрерывный маршрут по воде.")
         if is_return:
             points = offset_return(points, self.mask)
-        return soften(points, self.mask)
+        return _finish_leg(points, self.mask)
 
     def _repair(self, points: tuple[XY, ...]) -> tuple[XY, ...] | None:
         wet_points = [point for point in points if self.mask.wet(point)]

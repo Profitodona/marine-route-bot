@@ -1,7 +1,10 @@
 from dataclasses import replace
+from itertools import combinations
 
 import numpy as np
-from shapely.geometry import LineString
+from shapely import get_parts
+from shapely.geometry import LineString, Point
+from shapely.ops import substring
 from shapely.strtree import STRtree
 
 from .arrows import Track, neighbors, pose_at
@@ -66,6 +69,63 @@ def _fit_to_water(original, samples, shift, distance, transform, mask, center):
     return original
 
 
+def _from_port(line: LineString, reverse: bool) -> LineString:
+    return LineString(line.coords[::-1]) if reverse else line
+
+
+def _port_rejoin(a: LineString, b: LineString):
+    # A crossing far from their common port may be a genuine junction of
+    # independent courses. Only a small approach on the map is considered.
+    nearby_a = substring(a, 0, min(105, 0.65 * a.length))
+    nearby_b = substring(b, 0, min(105, 0.65 * b.length))
+    nearby = nearby_a.intersection(nearby_b)
+    positions = []
+    for part in get_parts(nearby):
+        if part.is_empty:
+            continue
+        if isinstance(part, Point):
+            junctions = (part,)
+        elif isinstance(part, LineString):
+            junctions = (Point(part.coords[0]), Point(part.coords[-1]))
+        else:
+            continue
+        for junction in junctions:
+            at_a, at_b = a.project(junction), b.project(junction)
+            if min(at_a, at_b) > 3:
+                positions.append((at_a, at_b, junction))
+    return max(positions, key=lambda match: min(match[:2]), default=None)
+
+
+def _join_port_approaches(tracks: list[Track], transform, mask: LandMask, center: float) -> list[Track]:
+    ports = {}
+    for index, track in enumerate(tracks):
+        for reverse, point in ((False, track.line.coords[0]), (True, track.line.coords[-1])):
+            ports.setdefault(tuple(round(x, 7) for x in point), []).append((index, reverse))
+    for approaches in ports.values():
+        for (i, reverse_i), (j, reverse_j) in combinations(approaches, 2):
+            if i == j:
+                continue
+            a = _from_port(tracks[i].line, reverse_i)
+            b = _from_port(tracks[j].line, reverse_j)
+            rejoin = _port_rejoin(a, b)
+            if rejoin is None:
+                continue
+            at_a, at_b, junction = rejoin
+            if at_a <= at_b:
+                stem, cut, branch, resume, index, reverse = a, at_a, b, at_b, j, reverse_j
+            else:
+                stem, cut, branch, resume, index, reverse = b, at_b, a, at_a, i, reverse_i
+            prefix = list(substring(stem, 0, cut).coords)
+            prefix[0], prefix[-1] = branch.coords[0], junction.coords[0]
+            if LineString(prefix).equals(substring(branch, 0, resume)):
+                continue
+            joined = LineString([*prefix, *substring(branch, resume, branch.length).coords[1:]])
+            geographic = transform.transform(np.asarray(joined.coords))
+            if joined.is_simple and mask.clear(tuple((x + center, y) for x, y in geographic)):
+                tracks[index] = replace(tracks[index], line=_from_port(joined, reverse))
+    return tracks
+
+
 def separate_tracks(tracks: list[Track], transform, mask: LandMask, center: float) -> list[Track]:
     """Spread coincident courses for display, keeping approaches and shoreline checks."""
     if len(tracks) < 2:
@@ -98,4 +158,4 @@ def separate_tracks(tracks: list[Track], transform, mask: LandMask, center: floa
         shift = normal * (np.interp(distance, uniform, offsets) * taper)[:, None]
         line = _fit_to_water(track.line, samples, shift, distance, transform, mask, center)
         result.append(replace(track, line=line))
-    return result
+    return _join_port_approaches(result, transform, mask, center)
