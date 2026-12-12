@@ -4,6 +4,7 @@ import json
 import math
 
 import networkx as nx
+import numpy as np
 import searoute
 from searoute.searoute import setup_M, setup_P
 
@@ -44,22 +45,75 @@ def compact(points) -> tuple[XY, ...]:
     return tuple(result)
 
 
+def _simplify_water_path(points: tuple[XY, ...], scaled: np.ndarray, tolerance: float,
+                         mask: LandMask) -> tuple[XY, ...]:
+    """Drop small deviations only when their replacement chord is in water."""
+    keep = {0, len(points) - 1}
+    pending = [(0, len(points) - 1)]
+    while pending:
+        start, end = pending.pop()
+        if end - start < 2:
+            continue
+        delta = scaled[end] - scaled[start]
+        middle = scaled[start + 1:end] - scaled[start]
+        squared_length = delta @ delta
+        if squared_length:
+            fraction = np.clip((middle @ delta) / squared_length, 0, 1)
+            middle = middle - fraction[:, None] * delta
+        deviations = np.linalg.norm(middle, axis=1)
+        farthest = int(np.argmax(deviations))
+        if deviations[farthest] > tolerance:
+            split = start + 1 + farthest
+        else:
+            if abs(points[end][0] - points[start][0]) < 180 and mask.clear((points[start], points[end])):
+                continue
+            split = (start + end) // 2
+        keep.add(split)
+        pending.extend(((start, split), (split, end)))
+    return tuple(points[index] for index in sorted(keep))
+
+
+def _round_corner(a: XY, b: XY, c: XY, scale: np.ndarray, max_trim: float,
+                  mask: LandMask) -> tuple[XY, ...]:
+    origin = np.asarray(b)
+    incoming, outgoing = origin - a, np.asarray(c) - origin
+    before, after = np.linalg.norm(incoming * scale), np.linalg.norm(outgoing * scale)
+    if not before or not after:
+        return (b,)
+    alignment = ((incoming * scale) @ (outgoing * scale)) / (before * after)
+    if alignment >= 0.999 or alignment <= -0.98:
+        return (b,)
+    trim = min(max_trim, 0.42 * min(before, after))
+    for factor in (1, 0.65, 0.35, 0.15):
+        begin = origin - incoming * (trim * factor / before)
+        end = origin + outgoing * (trim * factor / after)
+        # A quadratic arc meets both straight segments at their tangents.
+        arc = tuple(tuple((1 - t) ** 2 * begin + 2 * t * (1 - t) * origin + t * t * end)
+                    for t in np.linspace(0, 1, 13))
+        if mask.clear(arc):
+            return arc
+    return (b,)
+
+
 def soften(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:
-    """Round corners using Chaikin cuts, then certify the complete result."""
-    for cut in (0.25, 0.12, 0.04):
-        trial = unwrap(points)
-        for _ in range(3):
-            interior = []
-            for a, b in zip(trial, trial[1:]):
-                for t in (cut, 1 - cut):
-                    interior.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
-            trial = (trial[0], *interior, trial[-1])
-        candidate = compact(trial)
-        if mask.clear(candidate):
-            return candidate
-    if mask.clear(points):
+    """Simplify and round a certified water path while preserving both ports."""
+    if not mask.clear(points):
+        raise RouteError("Геометрия маршрута пересекает сушу.")
+    if len(points) < 3:
         return points
-    raise RouteError("Геометрия маршрута пересекает сушу.")
+    unwrapped = unwrap(points)
+    radians = math.radians((min(y for _, y in points) + max(y for _, y in points)) / 2)
+    scale = np.array([max(0.15, math.cos(radians)), 1.0])
+    scaled = np.asarray(unwrapped) * scale
+    span = np.linalg.norm(np.ptp(scaled, axis=0))
+    reduced = _simplify_water_path(unwrapped, scaled, min(0.12, span * 0.018), mask)
+    result = [reduced[0]]
+    for a, b, c in zip(reduced, reduced[1:], reduced[2:]):
+        result.extend(_round_corner(a, b, c, scale, min(0.65, span * 0.12), mask))
+    result.append(reduced[-1])
+    normalized = compact(result)
+    candidate = (points[0], *normalized[1:-1], points[-1])
+    return candidate if mask.clear(candidate) else points
 
 
 def offset_return(points: tuple[XY, ...], mask: LandMask) -> tuple[XY, ...]:

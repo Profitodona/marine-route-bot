@@ -135,6 +135,27 @@ def test_land_repair_and_corner_checks():
         soften((a, b), mask)
 
 
+def test_smoothing_removes_small_zigzags_and_keeps_both_ports():
+    points = ((0.0, 0.0), *((i / 10, (-1) ** i * 0.014) for i in range(1, 15)), (1.5, 0.0))
+    assert soften(points, LandMask([])) == (points[0], points[-1])
+
+
+def test_smoothing_rounds_open_corners_even_when_a_coastal_turn_cannot_be_cut():
+    points = ((-0.8, 0), (-0.2, 0), (-0.2, 0.65), (0.6, 0.65), (0.6, 0.08), (1.2, 0.08))
+    mask = LandMask([box(-0.42, 0.00001, -0.20001, 0.32)])
+    smoothed = soften(points, mask)
+    assert (smoothed[0], smoothed[-1]) == (points[0], points[-1])
+    assert points[1] in smoothed
+    assert points[3] not in smoothed
+    assert mask.clear(smoothed)
+
+
+def test_smoothing_keeps_the_short_side_of_the_antimeridian():
+    points = ((179.2, 25), (179.7, 25.008), (-179.7, 24.995), (-179.2, 25))
+    mask = LandMask([box(-2, 20, 2, 30)])
+    assert soften(points, mask) == (points[0], points[-1])
+
+
 def test_narrow_canal_uses_water_polygon_and_rechecks_smoothing():
     barrier = box(-0.4, -0.3, 0.4, 0.3)
     vertices = ((-0.7, -0.15), (-0.2, -0.15), (-0.2, 0.11), (0.7, 0.11))
