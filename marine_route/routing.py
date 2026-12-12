@@ -193,9 +193,12 @@ class RoutingEngine:
         ports = tuple(self.catalog.resolve(code) for code in spec.codes)
         legs = []
         for i, (start, end) in enumerate(zip(ports, ports[1:]), 1):
+            origin = self.catalog.ports[start.parent_code] if start.parent_code else start
+            destination = self.catalog.ports[end.parent_code] if end.parent_code else end
             try:
                 is_return = spec.split is not None and i >= spec.split
-                points = self._leg(start, end, is_return)
+                points = ((self._anchor(origin),) if origin == destination
+                          else self._leg(origin, destination, is_return))
             except RouteError as exc:
                 raise RouteError(f"{start.name} → {end.name}. {exc}") from exc
             legs.append(Leg(start, end, points))

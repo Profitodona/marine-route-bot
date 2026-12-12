@@ -1,10 +1,12 @@
 import asyncio
 from datetime import datetime, timezone
+from io import BytesIO
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import SendDocument, SendMessage
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import Chat, Document, ForceReply, Message, Update, User
+from PIL import Image
 import pytest
 
 from marine_route import bot as service
@@ -82,6 +84,13 @@ def test_dispatcher_routes_commands_without_a_live_token(tmp_path, monkeypatch, 
             return spec
 
     monkeypatch.setattr(service, "render", lambda routes, mask, fmt, logo: fmt.encode())
+    logo = BytesIO()
+    Image.new("RGBA", (16, 8), (0, 0, 0, 80)).save(logo, "PNG")
+
+    async def download(self, attachment, *, destination, timeout):
+        destination.write(logo.getvalue())
+
+    monkeypatch.setattr(Bot, "download", download)
 
     async def run():
         database = Storage(tmp_path / "dispatcher.sqlite")
@@ -90,10 +99,10 @@ def test_dispatcher_routes_commands_without_a_live_token(tmp_path, monkeypatch, 
         session = TelegramStub()
         bot = Bot("123456:offline-test", session=session)
 
-        async def send(user, text, update_id):
+        async def send(user, text, update_id, **kwargs):
             message = Message(message_id=update_id, date=datetime.now(timezone.utc), text=text,
                               chat=Chat(id=user, type="private"),
-                              from_user=User(id=user, is_bot=False, first_name="Offline"))
+                              from_user=User(id=user, is_bot=False, first_name="Offline"), **kwargs)
             await dispatcher.feed_update(bot, Update(update_id=update_id, message=message))
 
         await send(43, "Shanghai-Pusan", 1)
@@ -117,6 +126,29 @@ def test_dispatcher_routes_commands_without_a_live_token(tmp_path, monkeypatch, 
         assert database.draft(42).codes[1] == "KRPUS"
         await send(42, f"/map {saved} pdf", 8)
         assert session.outbox[-1].document.filename.endswith(".pdf")
+        await send(42, "/terminal 3 Соллерс", 9)
+        assert database.draft(42).codes[2] == "RUVVO:SOLLERS"
+        await send(42, "/terminal 3 off", 10)
+        assert database.draft(42).codes[2] == "RUVVO"
+        await send(42, "/inset on", 11)
+        assert database.draft(42).inset and isinstance(session.outbox[-1], SendDocument)
+        await send(42, "/save Asia detail", 12)
+        inset_route = database.list_routes(42)[0][0]
+        assert database.get(42, inset_route).inset
+        await send(42, "/inset off", 13)
+        assert not database.draft(42).inset
+        await send(42, "/logo", 14)
+        assert isinstance(session.outbox[-1].reply_markup, ForceReply)
+        prompt = Message(message_id=100, date=datetime.now(timezone.utc),
+                         chat=Chat(id=42, type="private"), text=service.LOGO_PROMPT,
+                         from_user=User(id=bot.id, is_bot=True, first_name="Bot"))
+        upload = Document(file_id="file", file_unique_id="unique", file_size=len(logo.getvalue()))
+        await send(42, None, 15, document=upload, reply_to_message=prompt)
+        assert database.logo(42).startswith(b"\x89PNG")
+        await send(42, None, 16, document=upload, caption="/logo")
+        assert "Логотип сохранён" in session.outbox[-1].text
+        await send(42, "/clearlogo", 17)
+        assert database.logo(42) is None
         await bot.session.close()
 
     asyncio.run(run())

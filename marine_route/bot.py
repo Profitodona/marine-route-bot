@@ -10,7 +10,7 @@ from weakref import WeakValueDictionary
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.enums import ChatAction, ChatType
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BotCommand, BufferedInputFile, Message
+from aiogram.types import BotCommand, BufferedInputFile, ForceReply, Message
 from dotenv import load_dotenv
 
 from .editing import edit_ports, new_route
@@ -20,9 +20,11 @@ from .routing import RoutingEngine
 from .storage import Storage
 
 LOG = logging.getLogger(__name__)
+LOGO_PROMPT = "Ответьте на это сообщение, прикрепив логотип как PNG/JPEG до 5 МБ."
 HELP = """Отправьте порты через дефис, запятую или стрелку.
 Shanghai-Pusan-Vladivostok-Shanghai
 Название прибрежного города тоже подходит. Shanghai → Xingang/Tianjin → Pusan
+Терминал можно уточнить в скобках. Pusan → Владивосток (ВМТП) → Shanghai
 
 /show — показать текущий маршрут
 /add 2 Busan — вставить порт в позицию 2
@@ -30,14 +32,18 @@ Shanghai-Pusan-Vladivostok-Shanghai
 /move 3 2 — переместить порт
 /split 3 — выбрать порт разворота
 /split off — оставить один участок в легенде
+/terminal 3 Соллерс — уточнить терминал остановки 3
+/terminal 3 off — вернуть общую подпись порта
 /style #142E57 2.2 #607D88 — основной цвет, толщина, цвет возврата
+/inset on — показать мини-карту близких портов при наличии свободного места
+/inset off — убрать мини-карту
 /export png — экспорт текущего маршрута (png, svg, pdf)
 /save Pacific Service — сохранить маршрут по имени
 /list — номера сохранённых маршрутов
 /open 1 — открыть маршрут для редактирования
 /map 1 2 pdf — вывести несколько сохранённых маршрутов на одну карту
 /delete 1 — удалить сохранённый маршрут
-/logo — отправьте его как фото или файл с подписью /logo
+/logo — загрузить логотип. Можно прислать изображение сразу с подписью /logo
 /clearlogo — убрать логотип
 
 Карты предназначены для презентаций и коммерческих материалов."""
@@ -173,6 +179,29 @@ def make_router(engine: RoutingEngine, store: Storage, users: frozenset[int], pu
         store.set_draft(owner, spec)
         await message.answer(f"{describe(spec)}\nКарта /export png")
 
+    @router.message(Command("terminal"))
+    async def terminal(message: Message, command: CommandObject, owner: int):
+        parts = arguments(command).split(maxsplit=1)
+        if len(parts) != 2:
+            raise RouteError("Укажите номер остановки и терминал. Пример /terminal 3 ВМТП")
+        spec = store.draft(owner)
+        position = integer(parts[0]) - 1
+        if position >= len(spec.codes):
+            raise RouteError(f"Маршрут содержит {len(spec.codes)} остановок.")
+        port = engine.catalog.resolve(spec.codes[position])
+        parent = port.parent_code or port.code
+        if parts[1].casefold() == "off":
+            code = parent
+        else:
+            chosen = engine.catalog.resolve(f"{parent} {parts[1]}")
+            code = chosen.code
+        codes = (*spec.codes[:position], code, *spec.codes[position + 1:])
+        if spec.codes[0] == spec.codes[-1] and position in (0, len(codes) - 1):
+            codes = (code, *codes[1:-1], code)
+        updated = replace(spec, codes=codes)
+        store.set_draft(owner, updated)
+        await message.answer(f"{describe(updated)}\nКарта /export png")
+
     @router.message(Command("style"))
     async def style(message: Message, command: CommandObject, owner: int):
         parts = arguments(command).split()
@@ -191,6 +220,15 @@ def make_router(engine: RoutingEngine, store: Storage, users: frozenset[int], pu
     @router.message(Command("export"))
     async def export(message: Message, command: CommandObject, owner: int):
         await send_map(message, owner, (store.draft(owner),), arguments(command).lower() or "png")
+
+    @router.message(Command("inset"))
+    async def inset(message: Message, command: CommandObject, owner: int):
+        mode = arguments(command).casefold()
+        if mode not in ("on", "off"):
+            raise RouteError("Укажите /inset on или /inset off.")
+        spec = replace(store.draft(owner), inset=(mode == "on"))
+        store.set_draft(owner, spec)
+        await send_map(message, owner, (spec,), "png")
 
     @router.message(Command("map"))
     async def overlay(message: Message, command: CommandObject, owner: int):
@@ -214,10 +252,15 @@ def make_router(engine: RoutingEngine, store: Storage, users: frozenset[int], pu
         await message.answer("Логотип удалён.")
 
     @router.message(Command("logo"))
+    @router.message((F.document | F.photo) & (F.reply_to_message.text == LOGO_PROMPT))
     async def logo(message: Message, owner: int):
         attachment = message.document or (message.photo[-1] if message.photo else None)
         if attachment is None:
-            await message.answer("Прикрепите PNG или JPEG размером до 5 МБ с подписью /logo.")
+            await message.answer(LOGO_PROMPT, reply_markup=ForceReply(input_field_placeholder="Прикрепите логотип"))
+            return
+        reply = message.reply_to_message
+        if reply is not None and reply.text == LOGO_PROMPT and (
+                reply.from_user is None or reply.from_user.id != message.bot.id):
             return
         if attachment.file_size is None or attachment.file_size > 5_000_000:
             raise RouteError("Размер логотипа превышает 5 МБ или неизвестен.")
@@ -261,6 +304,9 @@ async def main():
             BotCommand(command="show", description="Текущий маршрут"),
             BotCommand(command="list", description="Сохранённые маршруты"),
             BotCommand(command="export", description="Экспорт карты"),
+            BotCommand(command="logo", description="Загрузить логотип для карт"),
+            BotCommand(command="inset", description="Мини-карта близких портов"),
+            BotCommand(command="terminal", description="Уточнить терминал остановки"),
         ])
         await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types(),
                                        tasks_concurrency_limit=12, close_bot_session=False)

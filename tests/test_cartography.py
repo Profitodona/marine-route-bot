@@ -1,13 +1,18 @@
+from dataclasses import replace
 from io import BytesIO
 
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.transforms import Bbox
 from PIL import Image
 import pytest
 from shapely.geometry import LineString, Point, box
 
 from marine_route.geography import LandMask, land_mask, wrapped_lines
-from marine_route.model import ComputedRoute, RouteError, RouteSpec
+from marine_route.insets import inset_layout
+from marine_route.model import ComputedRoute, Leg, Port, RouteError, RouteSpec
 from marine_route.ports import Catalog, DATA
-from marine_route.render import extent, port_call_labels, render, sanitize_logo
+from marine_route.render import annotate_ports, extent, legend_rows, port_call_labels, render, sanitize_logo
 from marine_route.routing import RoutingEngine, _shorten_port_approach, distance, local_detour, soften
 
 
@@ -226,9 +231,74 @@ def test_closed_route_shows_its_start_port_once(control):
     assert port_call_labels((control, control))["CNSGH"] == "A1, B1 · Shanghai"
 
 
+def test_legend_wraps_but_lists_every_stop_in_order():
+    ports = tuple(Port(f"P{i}", f"Container Port {i}", (float(i), 0)) for i in range(1, 13))
+    stops = (*ports, ports[0])
+    legs = tuple(Leg(a, b, (a.location, b.location)) for a, b in zip(stops, stops[1:]))
+    route = ComputedRoute(RouteSpec("Service", tuple(port.code for port in stops), split=12), legs)
+    outbound, returning = [text for _, text in legend_rows(route, False)]
+    assert "\n" in outbound
+    assert " ".join(outbound.split()) == "Outbound | " + " – ".join(port.name for port in ports)
+    assert " ".join(returning.split()) == "Return | Container Port 12 – Container Port 1"
+
+
 def test_open_route_keeps_the_number_for_its_final_port(control):
     open_route = ComputedRoute(RouteSpec("Open service", control.spec.codes[:-1]), control.legs[:-1])
     assert port_call_labels((open_route,))["RUVVO"] == "3 · Vladivostok"
+
+
+def test_port_label_tries_the_open_side_before_moving_farther():
+    figure = Figure(figsize=(5, 3), dpi=72)
+    canvas = FigureCanvasAgg(figure)
+    ax = figure.add_subplot()
+    u, v = ax.transData.transform((0.75, 0.5))
+    occupied = [Bbox.from_extents(u - 16, v - 21, u + 4, v + 25)]
+    annotate_ports(ax, canvas.get_renderer(), {"KRPUS": ("5 · Pusan", 0.75, 0.5)}, occupied, [])
+    assert ax.texts[0].get_position() == (10, 9)
+
+
+def test_vladivostok_terminal_qualifies_the_stop_and_keeps_the_water_approach(engine):
+    codes = engine.catalog.sequence("Pusan → Владивосток (ВМТП) → Владивосток/Соллерс → Shanghai")
+    assert codes == ("KRPUS", "RUVVO:VMTP", "RUVVO:SOLLERS", "CNSGH")
+    assert engine.catalog.resolve("Рыбный порт").code == "RUVVO:FISH"
+    assert engine.catalog.resolve("Владивосток").code == "RUVVO"
+    inbound, same_harbor, outbound = engine.calculate(RouteSpec("Terminal calls", codes, split=3)).legs
+    assert engine.mask.clear(inbound.points) and engine.mask.clear(outbound.points)
+    assert same_harbor.points == (inbound.points[-1],) == (outbound.points[0],)
+    assert list(wrapped_lines(same_harbor.points)) == []
+    assert same_harbor.start.name == "Vladivostok (VMTP)"
+
+
+@pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
+def test_first_container_terminal_qualifies_saint_petersburg_only(engine):
+    assert engine.catalog.resolve("Санкт-Петербург (ПКТ)").parent_code == "RULED"
+    assert engine.catalog.resolve("ПКТ").code == "RULED:FCT"
+    with pytest.raises(RouteError):
+        engine.catalog.resolve("Владивосток (ПКТ)")
+
+
+def test_inset_uses_free_space_and_requires_nearby_markers():
+    view = Bbox.from_bounds(0, 0, 2048, 1280)
+    markers = [(1350, 1030), (1410, 1050), (250, 300)]
+    legend = Bbox.from_extents(60, 950, 900, 1200)
+    logo = Bbox.from_extents(1795, 1100, 1990, 1220)
+    tracks = [LineString([(200, 400), markers[0], markers[1], (1000, 50)])]
+    source, frame = inset_layout(view, markers, [legend, logo], tracks)
+    assert all(source.contains(*marker) for marker in markers[:2])
+    assert not frame.overlaps(legend) and not frame.overlaps(logo)
+    assert all(not line.intersects(box(*frame.extents)) for line in tracks)
+    assert inset_layout(view, [markers[0], markers[2]], [], tracks) is None
+    assert inset_layout(view, markers, [view], tracks) is None
+
+
+def test_inset_is_rendered_only_when_enabled():
+    ports = (Port("A", "A", (1, 0)), Port("B", "B", (1.3, 0.1)), Port("C", "C", (10, 0)))
+    legs = tuple(Leg(a, b, (a.location, b.location)) for a, b in zip(ports, ports[1:]))
+    spec = RouteSpec("Close ports", ("A", "B", "C"), inset=True)
+    with_detail = render((ComputedRoute(spec, legs),), LandMask([]), "svg")
+    without_detail = render((ComputedRoute(replace(spec, inset=False), legs),), LandMask([]), "svg")
+    assert b"Port detail" in with_detail
+    assert b"Port detail" not in without_detail
 
 
 def test_logo_validation():

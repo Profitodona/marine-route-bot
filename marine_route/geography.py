@@ -28,6 +28,8 @@ def unwrap(points: tuple[XY, ...]) -> tuple[XY, ...]:
 
 def wrapped_lines(points: tuple[XY, ...], center: float = 0):
     """Split at the map seam, then return lines in [-180, 180] relative to center."""
+    if len(points) < 2:
+        return
     relative = unwrap(tuple((x - center, y) for x, y in points))
     line = LineString(relative)
     if line.length == 0:

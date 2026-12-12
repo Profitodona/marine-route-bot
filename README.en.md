@@ -38,9 +38,12 @@ You can use a coastal city's name or combine it with its port name. `Shanghai �
 | `/split 3` | Set port 3 as the boundary between the outbound and return legs |
 | `/style #142E57 2.2 #607D88` | Set the outbound color, line width in points, and return color |
 | `/export svg` | Export to PNG, SVG, or PDF |
+| `/terminal 3 VMTP`, `/terminal 3 off` | Set or clear the terminal for stop 3 |
+| `/inset on`, `/inset off` | Show or hide a detail map for nearby ports |
 | `/save Pacific Service`, `/list`, `/open 1` | Save, list, and reopen routes |
 | `/map 1 2 pdf` | Combine saved routes on one map |
-| File or photo captioned `/logo` | Add a PNG or JPEG logo up to 5 MB |
+| `/logo` | Reply with a PNG/JPEG logo up to 5 MB, or upload it with the caption `/logo` |
+| `/clearlogo` | Remove the logo from future maps |
 
 Use `/help` for all commands. You can save the current draft again under the same name to update a saved route.
 
@@ -55,7 +58,11 @@ python -m pytest -q
 python -m marine_route "Shanghai-Pusan-Vladivostok-Shanghai" -o sample.png
 ```
 
-On Windows, use `py -3.12 -m venv .venv` and run Python through `.venv/Scripts/python.exe`. The CLI accepts `--split`, `--color`, `--return-color`, `--width`, and `--logo`.
+On Windows, use `py -3.12 -m venv .venv` and run Python through `.venv/Scripts/python.exe`. The CLI accepts `--split`, `--color`, `--return-color`, `--width`, `--logo`, and `--inset`.
+
+Qualify a port call with the terminal in parentheses, for example `Pusan → Vladivostok (VMTP) → Shanghai`. Vladivostok supports VMTP, Sollers, and Fish Port. `St. Petersburg (FCT)` is available with the full catalog. The terminal is saved with the route and shown on the parent port's water approach. [Rosgranstroy](https://www.rosgranstroy.ru/checkpoints/60) · [Global Ports](https://www.globalports.com/en/terminals/first-container-terminal/)
+
+The detail map setting is saved with the route. An inset appears when ports are close and there is room without covering routes, labels, the legend, or the logo.
 
 ## Routing and data
 

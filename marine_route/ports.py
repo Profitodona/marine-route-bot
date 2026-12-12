@@ -23,6 +23,7 @@ OVERRIDES = {
     "CNSGH": ("Shanghai", (121.950, 31.300), ("Шанхай", "Shanghai Port")),
     "KRPUS": ("Pusan", (129.109, 35.075), ("Busan", "Пусан", "Бусан", "Busan Port")),
     "RUVVO": ("Vladivostok", (131.845, 43.110), ("Владивосток", "Vladivostok Port")),
+    "RULED": ("St. Petersburg", None, ("Saint Petersburg", "St Petersburg", "Санкт-Петербург", "Питер")),
     "CNTXG": ("Tianjin (Xingang)", (117.676003, 38.913717),
               ("Xingang", "Tianjin", "Tianjin Port", "Xingang Port", "Tianjin Xin Gang",
                "Xingang (Tianjin)", "Tientsin", "Тяньцзинь", "Синьган", "天津", "天津新港")),
@@ -35,6 +36,16 @@ OVERRIDES = {
     "JPTYO": ("Tokyo", None, ("Tokio", "Токио")),
     "JPTYK": ("Toyama", None, ()),
     "GBFXT": ("Felixstowe", None, ()),
+}
+
+# Terminal qualifiers use the parent port's checked water approach.
+TERMINALS = {
+    "RUVVO": (
+        ("VMTP", "VMTP", ("ВМТП", "торговый", "торговый порт", "Commercial Port")),
+        ("SOLLERS", "Sollers", ("Соллерс", "Пасифик Лоджистик", "Pacific Logistics")),
+        ("FISH", "Fish Port", ("Рыбный", "рыбный порт", "Владморрыбпорт", "ВМРП")),
+    ),
+    "RULED": (("FCT", "FCT", ("ПКТ", "Первый контейнерный терминал", "First Container Terminal")),),
 }
 
 
@@ -70,6 +81,19 @@ class Catalog:
                         short = key(short_port_name(alias))
                         if short and short != key(alias):
                             self.short_index[short].add(code)
+        for parent_code, terminals in TERMINALS.items():
+            parent = self.ports.get(parent_code)
+            if parent is None:
+                continue
+            parent_names = (parent_code, parent.name, *OVERRIDES[parent_code][2])
+            for suffix, name, aliases in terminals:
+                code = f"{parent_code}:{suffix}"
+                label = f"{parent.name} ({name})"
+                self.ports[code] = Port(code, label, parent.location, parent.approach, parent_code)
+                for alias in (code, name, *aliases):
+                    self.index[key(alias)].add(code)
+                    for parent_name in parent_names:
+                        self.index[key(f"{parent_name} {alias}")].add(code)
 
     def _codes_for_key(self, normalized: str) -> set[str]:
         if normalized.upper() in self.ports:
@@ -83,7 +107,14 @@ class Catalog:
         return self._codes_for_key(key(text)) or self._codes_for_key(key(short_port_name(text)))
 
     def resolve(self, text: str) -> Port:
-        codes = self._match(text)
+        codes = self._codes_for_key(key(text))
+        qualifier = re.fullmatch(r"\s*(.+?)\s*\(([^()]*)\)\s*", text)
+        if not codes and qualifier:
+            parents = self._match(qualifier[1]) & TERMINALS.keys()
+            if parents:
+                supported = ", ".join(terminal[1] for parent in sorted(parents) for terminal in TERMINALS[parent])
+                raise RouteError(f"Терминал «{qualifier[2]}» для «{qualifier[1]}» не найден. Доступны {supported}.")
+        codes = codes or self._match(text)
         if not codes and "/" in text:
             parts = [part.strip() for part in text.split("/")]
             if any(not part for part in parts):
@@ -109,7 +140,8 @@ class Catalog:
         if re.search(r"[,;→\n]|\s[-–—]\s", value):
             parts = re.split(r"[,;→\n]|\s+[-–—]\s+", value.strip())
         else:
-            parts = re.split(r"[-–—]", value.strip())
+            # Preserve hyphens inside a terminal qualifier in parentheses.
+            parts = re.split(r"[-–—](?![^()]*\))", value.strip())
         if len(parts) < 2 or any(not part.strip() for part in parts):
             raise RouteError("Укажите минимум два порта через запятую, стрелку или дефис.")
         if len(parts) > 24:

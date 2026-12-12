@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--return-color")
     parser.add_argument("--width", type=float, default=2.2)
     parser.add_argument("--logo", type=Path)
+    parser.add_argument("--inset", action="store_true", help="Zoom in on a group of close ports")
     args = parser.parse_args()
     fmt = args.output.suffix.lstrip(".").lower()
     if fmt not in FORMATS:
@@ -30,7 +31,7 @@ def main():
             draft = new_route(engine.catalog.sequence(sequence))
             spec = replace(draft, name=f"Service {i + 1}",
                            split=draft.split if args.split is None else args.split,
-                           color=args.color or COLORS[i], width=args.width,
+                           color=args.color or COLORS[i], width=args.width, inset=args.inset,
                            return_color=args.return_color or RETURN_COLORS[i])
             routes.append(engine.calculate(spec))
         logo = sanitize_logo(args.logo.read_bytes()) if args.logo else None

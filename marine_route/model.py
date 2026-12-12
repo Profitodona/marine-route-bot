@@ -17,6 +17,7 @@ class Port:
     name: str
     location: XY | None
     approach: XY | None = None
+    parent_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class RouteSpec:
     color: str = COLORS[0]
     return_color: str = DEFAULT_RETURN
     width: float = 2.2
+    inset: bool = False
 
     def __post_init__(self):
         if not self.name.strip() or len(self.name) > 60:
