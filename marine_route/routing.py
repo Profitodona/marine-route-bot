@@ -1,4 +1,5 @@
 from functools import lru_cache
+from dataclasses import replace
 import heapq
 import json
 import math
@@ -191,6 +192,10 @@ class RoutingEngine:
 
     def calculate(self, spec: RouteSpec) -> ComputedRoute:
         ports = tuple(self.catalog.resolve(code) for code in spec.codes)
+        display = tuple(
+            replace(port, code=f"{port.code}({name})", name=f"{port.name} ({name})") if name else port
+            for port, name in zip(ports, spec.terminals or ("",) * len(ports))
+        )
         legs = []
         for i, (start, end) in enumerate(zip(ports, ports[1:]), 1):
             origin = self.catalog.ports[start.parent_code] if start.parent_code else start
@@ -201,7 +206,7 @@ class RoutingEngine:
                           else self._leg(origin, destination, is_return))
             except RouteError as exc:
                 raise RouteError(f"{start.name} → {end.name}. {exc}") from exc
-            legs.append(Leg(start, end, points))
+            legs.append(Leg(display[i - 1], display[i], points))
         return ComputedRoute(spec, tuple(legs))
 
     def _find_anchor(self, port: Port) -> XY:

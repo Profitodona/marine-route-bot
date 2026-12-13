@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <title>RouteBuilder — морские маршруты</title>
+  <link rel="stylesheet" href="/routebuilder/assets/style.css">
+  <script src="/routebuilder/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>RouteBuilder</div>
+      <span class="top-label">Морские маршруты</span>
+    </div>
+  </header>
+  <main>
+    <div class="headline">
+      <h1>Конструктор маршрутов</h1>
+      <button class="primary" type="button" id="start"><span aria-hidden="true">＋</span> Создать маршрут</button>
+    </div>
+    <div class="workspace" id="workspace">
+      <form class="editor panel" id="editor" hidden>
+        <div class="panel-heading">
+          <h2>Порты</h2>
+          <p>Выберите порты в порядке захода. Направление относится к участку до следующего порта.</p>
+        </div>
+        <ol id="stops" class="stops"></ol>
+        <label class="toggle loop-toggle"><input type="checkbox" id="loop"> Кольцевой маршрут</label>
+        <section class="settings" aria-label="Оформление">
+          <h2>Оформление</h2>
+          <label class="upload" for="logo">
+            <span class="upload-icon" aria-hidden="true">↑</span>
+            <span><strong id="logo-name">Загрузить логотип</strong><small>PNG или JPEG до 5 МБ</small></span>
+          </label>
+          <input type="file" id="logo" accept="image/png,image/jpeg">
+          <button type="button" class="text-button" id="clear-logo" hidden>Убрать логотип</button>
+          <label class="toggle"><input type="checkbox" id="inset"> Приближать близкие порты</label>
+        </section>
+        <div class="panel-actions">
+          <button type="submit" class="primary" id="preview">Предпросмотр</button>
+          <p class="status" id="status" role="status" aria-live="polite"></p>
+        </div>
+      </form>
+
+      <section class="preview panel" aria-labelledby="map-title">
+        <div class="preview-heading">
+          <h2 id="map-title">Пример карты</h2>
+          <div class="export" id="export" hidden>
+            <label class="sr-only" for="format">Формат файла</label>
+            <select id="format"><option>PNG</option><option>JPG</option><option>PDF</option><option>SVG</option></select>
+            <button type="button" class="primary" id="download" disabled>Скачать</button>
+          </div>
+        </div>
+        <div class="map-frame">
+          <img id="image" src="/routebuilder/assets/example.png" alt="Карта морского маршрута Shanghai — Pusan — Vladivostok">
+        </div>
+        <p class="map-note">Схема для презентаций. Для судовой навигации не предназначена.</p>
+      </section>
+    </div>
+  </main>
+  <template id="stop-template">
+    <li class="stop">
+      <span class="stop-number" aria-hidden="true"></span>
+      <div class="stop-content">
+        <div class="port-field">
+          <input class="port" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                 autocomplete="off" spellcheck="false" maxlength="60" placeholder="Например, Shanghai">
+          <ul class="suggestions" role="listbox" hidden></ul>
+        </div>
+        <div class="row-details" hidden>
+          <input class="terminal" type="text" placeholder="Терминал, если нужен" maxlength="60" spellcheck="false">
+          <select class="direction" title="Направление до следующего порта">
+            <option value="">Направление</option>
+            <option>Eastbound</option><option>Westbound</option>
+            <option>Southbound</option><option>Northbound</option>
+          </select>
+        </div>
+      </div>
+      <button type="button" class="remove" title="Удалить порт" aria-label="Удалить порт" hidden>×</button>
+    </li>
+  </template>
+</body>
+</html>

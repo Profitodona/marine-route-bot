@@ -1,0 +1,8 @@
+services:
+  web:
+    build: .
+    init: true
+    restart: unless-stopped
+    command: ["python", "-m", "marine_route.web"]
+    ports:
+      - "${ROUTEBUILDER_BIND:-127.0.0.1}:18765:8080"

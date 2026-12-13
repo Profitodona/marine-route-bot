@@ -71,6 +71,12 @@ The detail map setting is saved with the route. An inset appears when ports are 
 - The repository includes a demo catalog for Shanghai, Pusan, Vladivostok, and Tianjin. To use the full catalog, obtain a UN/LOCODE archive on the provider's terms and run `python scripts/import_locode.py unlocode-latest.zip data/ports.csv`. [UNECE publications](https://unlocode.unece.org/publications/) · [Terms of use](https://unlocode.unece.org/terms/)
 - Optional Suez and Panama Canal water areas and lane centerlines use OpenStreetMap data © OpenStreetMap contributors, ODbL. Install `osmium` and run `python scripts/import_canal_water.py --suez egypt.osm.pbf --panama panama.osm.pbf data/canal_water.geojson --lanes data/canal_lanes.json` with Geofabrik extracts. Tests requiring full port and canal data are skipped when the files are absent. [OpenStreetMap copyright](https://www.openstreetmap.org/copyright) · [Egypt](https://download.geofabrik.de/africa/egypt.html) · [Panama](https://download.geofabrik.de/central-america/panama.html)
 
+## Web editor
+
+With the map data installed, start the editor using `docker compose -f compose.web.yaml up -d --build` and open `http://127.0.0.1:18765/routebuilder`. To serve it over HTTPS, proxy the exact `/routebuilder` path and `/routebuilder/*` to this service. The page carries a no-index directive and can be opened by anyone with the link.
+
+Each direction applies from its stop to the next one. The round-trip option adds a return to the first port. A manually entered terminal appears on the stop label, using the catalog's port approach for the route. The editor supports a logo, a detail inset, and PNG, JPG, PDF, and SVG exports.
+
 ## Planned
 
 Natural-language editing alongside the existing slash commands.

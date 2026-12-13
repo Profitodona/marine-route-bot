@@ -1,4 +1,5 @@
 from io import BytesIO
+from itertools import groupby
 import math
 from textwrap import fill
 import warnings
@@ -19,7 +20,7 @@ from .arrows import Track, place_arrows
 from .geography import LandMask, longitude, wrapped_lines
 from .insets import inset_layout
 from .lanes import separate_tracks
-from .model import ComputedRoute, RouteError
+from .model import DIRECTIONS, ComputedRoute, RouteError
 
 FORMATS = ("png", "svg", "pdf")
 WATER = "#bdd9de"
@@ -67,6 +68,16 @@ def legend_rows(route: ComputedRoute, multiple: bool):
     legs, spec = route.legs, route.spec
     names = (legs[0].start.name, *(leg.end.name for leg in legs))
     prefix = f"{spec.name}  |  " if multiple else ""
+    if any(spec.directions):
+        labels = {}
+        for direction, segments in groupby(enumerate(spec.directions), key=lambda entry: entry[1]):
+            indices = [index for index, _ in segments]
+            labels.setdefault(direction, []).append(" – ".join(names[indices[0]:indices[-1] + 2]))
+        for direction, runs in labels.items():
+            label = prefix + (direction or "Route") + "  |  " + " / ".join(runs)
+            yield Line2D([], [], color=DIRECTIONS.get(direction, spec.return_color), lw=spec.width), fill(
+                label, width=106, break_on_hyphens=False)
+        return
     if spec.split is None:
         groups = [(spec.color, prefix, names)]
     else:
@@ -232,7 +243,8 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
             for i, leg in enumerate(route.legs, 1):
                 spec = route.spec
                 returning = spec.split is not None and i >= spec.split
-                color = spec.return_color if returning else spec.color
+                color = (DIRECTIONS.get(spec.directions[i - 1], spec.return_color) if any(spec.directions)
+                         else spec.return_color if returning else spec.color)
                 for line in wrapped_lines(leg.points, center):
                     screen = LineString(ax.transData.transform(np.asarray(line.coords)))
                     tracks.append(Track(screen, color, spec.width))

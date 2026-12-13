@@ -9,6 +9,7 @@ from .model import Port, RouteError
 DATA = Path(__file__).resolve().parents[1] / "data"
 PREFERRED_NAMES = {
     "shanghai": "CNSGH",
+    "cnsha": "CNSGH",
     "pusan": "KRPUS",
     "busan": "KRPUS",
     "vladivostok": "RUVVO",
@@ -31,7 +32,8 @@ OVERRIDES = {
     "SGSIN": ("Singapore", None, ("Сингапур",)),
     "HKHKG": ("Hong Kong", None, ("Hongkong", "Гонконг")),
     "NLRTM": ("Rotterdam", None, ("Роттердам",)),
-    "RUVYP": ("Vostochny", None, ("Восточный",)),
+    "RUVYP": ("Vostochny", None, ("Восточный", "Vostichny")),
+    "CNSTG": ("Shantou", None, ("Swatow", "Шаньтоу")),
     "RUNJK": ("Nakhodka", None, ("Находка",)),
     "JPTYO": ("Tokyo", None, ("Tokio", "Токио")),
     "JPTYK": ("Toyama", None, ()),

@@ -85,6 +85,12 @@ python -m marine_route "Shanghai,Pusan" "Vladivostok,Shanghai" -o combined.pdf
 - Дополнение для каналов © OpenStreetMap contributors, ODbL. Для обработки выгрузок Geofabrik установите `osmium` и выполните `python scripts/import_canal_water.py --suez egypt.osm.pbf --panama panama.osm.pbf data/canal_water.geojson --lanes data/canal_lanes.json`. Тесты полных проходов по каналам используют оба результата и полный справочник. [OpenStreetMap](https://www.openstreetmap.org/copyright) · [Египет](https://download.geofabrik.de/africa/egypt.html) · [Панама](https://download.geofabrik.de/central-america/panama.html)
 - После подготовки данных картографическое ядро работает офлайн. [SeaRoute](https://pypi.org/project/searoute/1.4.3/)
 
+## Веб-редактор
+
+На сервере с подготовленными картографическими данными запустите `docker compose -f compose.web.yaml up -d --build`. Откройте `http://127.0.0.1:18765/routebuilder`. Для публичного HTTPS направьте запросы к `/routebuilder` и `/routebuilder/*` на этот же сервис через обратный прокси. Веб-редактор открывается по ссылке. Индексация отключена, авторизация не требуется.
+
+Направление в строке относится к участку до следующего порта. Галочка «Кольцевой маршрут» добавляет возврат в первый порт. Терминал, введённый вручную, меняет подпись остановки. Морской подход берётся из справочника порта. Веб-редактор поддерживает логотип, мини-карту и выгрузку PNG, JPG, PDF и SVG.
+
 ## В планах
 
 Правки обычным текстом в дополнение к командам со слешем.

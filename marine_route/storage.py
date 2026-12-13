@@ -40,7 +40,9 @@ class Storage:
     @staticmethod
     def _read(payload: str) -> RouteSpec:
         body = json.loads(payload)
-        body["codes"] = tuple(body["codes"])
+        for field in ("codes", "directions", "terminals"):
+            if field in body:
+                body[field] = tuple(body[field])
         return RouteSpec(**body)
 
     def draft(self, owner: int) -> RouteSpec:
