@@ -13,7 +13,7 @@ from marine_route.insets import inset_layout
 from marine_route.model import ComputedRoute, Leg, Port, RouteError, RouteSpec
 from marine_route.ports import Catalog, DATA
 from marine_route.render import annotate_ports, extent, legend_rows, port_call_labels, render, sanitize_logo
-from marine_route.routing import RoutingEngine, _shorten_port_approach, distance, local_detour, soften
+from marine_route.routing import RoutingEngine, WGS84, _shorten_port_approach, distance, local_detour, soften
 
 
 @pytest.fixture(scope="module")
@@ -84,6 +84,10 @@ def test_seattle_uses_the_north_pacific_in_both_directions(engine, asian_port, m
         assert sum(distance(a, b) for a, b in edges) < max_km
         assert sum(abs(a[0] - b[0]) > 180 for a, b in edges) == 1
         assert min(lat for _, lat in leg.points) > 25
+        ocean = tuple(point for point in leg.points if point[0] >= 158 or point[0] <= -135)
+        assert len(ocean) > 100
+        _, _, shortest = WGS84.inv(*ocean[0], *ocean[-1])
+        assert WGS84.line_length(*zip(*ocean)) == pytest.approx(shortest, abs=1, rel=0)
     center, (west, east, _, _), _ = extent((route,))
     assert abs(center) > 160
     assert east - west < 140

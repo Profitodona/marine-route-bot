@@ -55,14 +55,17 @@ ROUTE_VIA: dict[tuple[str, str], tuple[XY, ...]] = {
     ("TRMAD", "TRADY"): DARDANELLES[::-1],
 }
 
-# Offshore waypoints stay south of the Aleutians. The shorter crossings from
-# China and Russia reach them through the Osumi and Tsugaru straits respectively.
-NORTH_PACIFIC: tuple[XY, ...] = ((150, 42.6), (-179, 50.7), (-125.2, 48.45))
-PACIFIC_VIA: dict[tuple[str, str], tuple[XY, ...]] = {
-    ("CNSGH", "USSEA"): ((129.98, 30.77), (130.75, 30.90), (131.55, 30.88), (136.25, 32.75),
-                         (141.65, 34.2), *NORTH_PACIFIC),
-    ("RUVVO", "USSEA"): (*VLADIVOSTOK_EXIT, (139.60, 41.42), (140.16, 41.37), (140.43, 41.50),
-                         (140.88, 41.62), (141.39, 41.54), (142.35, 41.50), *NORTH_PACIFIC),
+# The final waypoint of each approach starts a single arc south of the Aleutians.
+# Seattle's end of the arc is west of the Strait of Juan de Fuca.
+SEATTLE_OFFSHORE: XY = (-125.2, 48.45)
+JAPAN_OFFSHORE: XY = (145, 34.75)
+PACIFIC_APPROACHES: dict[str, tuple[XY, ...]] = {
+    "CNSGH": ((129.98, 30.77), (130.75, 30.90), (131.55, 30.88), (136.25, 32.75),
+              JAPAN_OFFSHORE),
+    "JPNGO": ((136.91, 34.58), (137.2, 34.3), (140, 33.65), JAPAN_OFFSHORE),
+    "JPOSA": ((137.2, 34.3), (140, 33.65), JAPAN_OFFSHORE),
+    "RUVVO": (*VLADIVOSTOK_EXIT, (139.60, 41.42), (140.16, 41.37), (140.43, 41.50),
+              (140.88, 41.62), (141.39, 41.54), (142.35, 41.50), (153, 39.8)),
 }
 WGS84 = Geod(ellps="WGS84")
 
@@ -277,12 +280,14 @@ class RoutingEngine:
             if self.mask.clear(points):
                 return _finish_leg(points, self.mask)
         departure, arrival = self._exit(start), self._exit(end)
+        if end.code == "USSEA" and start.code in PACIFIC_APPROACHES:
+            return self._pacific_crossing(departure, PACIFIC_APPROACHES[start.code], arrival)
+        if start.code == "USSEA" and end.code in PACIFIC_APPROACHES:
+            return self._pacific_crossing(arrival, PACIFIC_APPROACHES[end.code], departure)[::-1]
         pair, reverse = (start.code, end.code), (end.code, start.code)
-        pacific = PACIFIC_VIA.get(pair) or PACIFIC_VIA.get(reverse, ())[::-1]
-        via = pacific or ROUTE_VIA.get(pair) or ROUTE_VIA.get(reverse, ())[::-1]
-        sail = self._sail_pacific if pacific else self._sail
+        via = ROUTE_VIA.get(pair) or ROUTE_VIA.get(reverse, ())[::-1]
         stops = (departure[-1], *via, arrival[-1])
-        offshore = tuple(point for p, q in zip(stops, stops[1:]) for point in sail(p, q))
+        offshore = tuple(point for p, q in zip(stops, stops[1:]) for point in self._sail(p, q))
         points = compact((*departure, *offshore, *reversed(arrival)))
         if not self.mask.clear(points):
             raise RouteError("Не удалось построить непрерывный маршрут по воде.")
@@ -300,16 +305,28 @@ class RoutingEngine:
             path.extend(connector[1:])
         return tuple(path)
 
-    def _sail_pacific(self, a: XY, b: XY) -> tuple[XY, ...]:
-        # Sample long segments on the ellipsoid before testing the entire arc.
-        intermediate = math.ceil(distance(a, b) / 80) - 1
-        if intermediate > 0:
-            arc = (a, *WGS84.npts(*a, *b, intermediate), b)
-            if self.mask.clear(arc):
-                return arc
-        if self.mask.clear((a, b)):
-            return a, b
-        return self._sail(a, b)
+    def _pacific_crossing(self, departure: tuple[XY, ...], waypoints: tuple[XY, ...],
+                          arrival: tuple[XY, ...]) -> tuple[XY, ...]:
+        start, end = waypoints[-1], SEATTLE_OFFSHORE
+        _, _, meters = WGS84.inv(*start, *end)
+        arc = (start, *WGS84.npts(*start, *end, math.ceil(meters / 35_000) - 1), end)
+        if not self.mask.clear(arc):
+            raise RouteError("Не удалось подтвердить тихоокеанский переход по воде.")
+
+        western = list(departure)
+        for waypoint in waypoints:
+            chord = (western[-1], waypoint)
+            connector = chord if self.mask.clear(chord) else self._sail(*chord)
+            western.extend(connector[1:])
+        eastern = (*self._sail(end, arrival[-1]), *reversed(arrival[:-1]))
+        # Round the joins to the port approaches. Keep the central geodesic untouched.
+        join = 8
+        western = _finish_leg(compact((*western, *arc[1:join + 1])), self.mask)
+        eastern = _finish_leg(compact((*arc[-join - 1:-1], *eastern)), self.mask)
+        points = compact((*western, *arc[join + 1:-join - 1], *eastern))
+        if not self.mask.clear(points):
+            raise RouteError("Не удалось построить непрерывный маршрут по воде.")
+        return points
 
     def _sail(self, a: XY, b: XY) -> tuple[XY, ...]:
         if a == b:
