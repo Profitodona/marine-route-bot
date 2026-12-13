@@ -18,12 +18,14 @@ const placement = new MapPlacement(() => {
 });
 const lineEditor = new MapLineEditor(proposal => previewMap([...lineEdits, proposal], true));
 const root = "/routebuilder";
+const MAX_STOPS = 24;
 const rows = [];
 let nextId = 0;
 let revision = 0;
 let previewRevision = -1;
 let busy = false;
 let lineEdits = [];
+let stopDrag = null;
 
 function message(text, isError = false) {
   status.textContent = text;
@@ -48,6 +50,7 @@ function edit() {
 
 function changeRoute() {
   lineEdits = [];
+  lineEditor.clearSelection();
   edit();
 }
 
@@ -62,23 +65,32 @@ function closeSuggestions(row) {
 }
 
 function updateRows() {
+  const count = rows.length - Number(Boolean(rows.at(-1)?.trailing));
+  const spare = rows.at(-1);
+  const room = rows.length < MAX_STOPS || (spare?.trailing && !spare.input.value.trim());
   rows.forEach((row, i) => {
     const number = i + 1;
     row.node.querySelector(".stop-number").textContent = number;
     row.input.setAttribute("aria-label", `Порт ${number}`);
     row.terminal.setAttribute("aria-label", `Терминал порта ${number}`);
     row.direction.setAttribute("aria-label", `Направление от порта ${number} до следующего`);
-    row.remove.setAttribute("aria-label", `Удалить порт ${number}`);
-    row.remove.hidden = !row.code && !row.input.value;
+    row.remove.setAttribute("aria-label", `Удалить строку ${number}`);
+    row.remove.hidden = row.trailing && !row.input.value;
+    row.handle.setAttribute("aria-label", `Переместить строку ${number}`);
+    row.handle.hidden = row.trailing;
+    row.handle.disabled = count < 2;
+    row.insert.setAttribute("aria-label", `Вставить порт между строками ${number} и ${number + 1}`);
+    row.insert.hidden = !room || i + 1 >= count;
     row.details.hidden = !row.code;
   });
 }
 
 function choose(row, port) {
   row.code = port.code;
+  row.trailing = false;
   row.input.value = `${port.name} / ${port.code}`;
   closeSuggestions(row);
-  if (rows.at(-1) === row && rows.length < 24) appendRow();
+  ensureTrailingRow();
   updateRows();
   changeRoute();
 }
@@ -133,11 +145,101 @@ function search(row) {
   }, 130);
 }
 
-function appendRow() {
+function moveStop(row, index) {
+  const current = rows.indexOf(row);
+  if (current === index || index < 0 || !rows[index] || rows[index].trailing) return;
+  rows.splice(current, 1);
+  rows.splice(index, 0, row);
+  list.insertBefore(row.node, rows[index + 1]?.node || null);
+  row.handle.focus({preventScroll: true});
+  updateRows();
+  changeRoute();
+  message(placement.data ? `Остановка на позиции ${index + 1}. Обновите предпросмотр.`
+    : `Остановка на позиции ${index + 1}.`);
+}
+
+function showStopDrop(drag) {
+  drag.target?.classList.remove("drop-before", "drop-after");
+  const from = rows.indexOf(drag.row);
+  const last = rows.length - 1 - Number(Boolean(rows.at(-1)?.trailing));
+  const center = row => {
+    const box = row.node.getBoundingClientRect();
+    return box.top + box.height / 2;
+  };
+  let to = from;
+  while (to > 0 && drag.y < center(rows[to - 1])) to--;
+  while (to < last && drag.y > center(rows[to + 1])) to++;
+  drag.to = to;
+  drag.target = to === from ? null : rows[to].node;
+  drag.target?.classList.add(to < from ? "drop-before" : "drop-after");
+}
+
+function scrollDuringDrag() {
+  const drag = stopDrag;
+  if (!drag?.active) return;
+  const threshold = 66;
+  const delta = drag.y < threshold ? Math.max(-13, (drag.y - threshold) / 4)
+    : drag.y > window.innerHeight - threshold ? Math.min(13, (drag.y - window.innerHeight + threshold) / 4) : 0;
+  if (delta) {
+    window.scrollBy(0, delta);
+    showStopDrop(drag);
+  }
+  drag.frame = requestAnimationFrame(scrollDuringDrag);
+}
+
+function endStopDrag(event) {
+  if (stopDrag?.id !== event.pointerId) return;
+  const drag = stopDrag;
+  stopDrag = null;
+  cancelAnimationFrame(drag.frame);
+  drag.row.node.classList.remove("reordering");
+  drag.target?.classList.remove("drop-before", "drop-after");
+  if (event.type === "pointerup" && drag.active) moveStop(drag.row, drag.to);
+}
+
+function enableStopMovement(row) {
+  row.handle.addEventListener("keydown", event => {
+    if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    moveStop(row, rows.indexOf(row) + (event.key === "ArrowUp" ? -1 : 1));
+  });
+  row.handle.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || stopDrag || row.handle.disabled) return;
+    row.handle.setPointerCapture(event.pointerId);
+    stopDrag = {row, id: event.pointerId, origin: event.clientY, y: event.clientY, active: false};
+  });
+  row.handle.addEventListener("pointermove", event => {
+    if (stopDrag?.id !== event.pointerId) return;
+    const drag = stopDrag;
+    drag.y = event.clientY;
+    if (!drag.active && Math.abs(drag.y - drag.origin) >= 5) {
+      drag.active = true;
+      row.node.classList.add("reordering");
+      scrollDuringDrag();
+    }
+    if (drag.active) showStopDrop(drag);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    row.handle.addEventListener(type, endStopDrag);
+  }
+}
+
+function removeRow(row) {
+  closeSuggestions(row);
+  rows.splice(rows.indexOf(row), 1);
+  row.node.remove();
+}
+
+function ensureTrailingRow() {
+  if (rows.length < MAX_STOPS && !rows.at(-1)?.trailing) insertRow(rows.length, true);
+}
+
+function insertRow(index, trailing = false) {
   const node = byId("stop-template").content.firstElementChild.cloneNode(true);
   const find = name => node.querySelector(`.${name}`);
   const row = {node, input: find("port"), suggestions: find("suggestions"), details: find("row-details"),
-    terminal: find("terminal"), direction: find("direction"), remove: find("remove"), code: "", active: -1};
+    terminal: find("terminal"), direction: find("direction"), remove: find("remove"), handle: find("move-stop"),
+    insert: find("insert-stop"), trailing, code: "", active: -1};
   row.suggestions.id = `port-results-${++nextId}`;
   row.input.setAttribute("aria-controls", row.suggestions.id);
   row.input.addEventListener("input", () => {
@@ -173,21 +275,32 @@ function appendRow() {
     changeRoute();
   });
   row.remove.addEventListener("click", () => {
-    closeSuggestions(row);
-    rows.splice(rows.indexOf(row), 1);
-    node.remove();
-    if (rows.length === 0 || rows.at(-1).code) appendRow();
+    const index = rows.indexOf(row);
+    removeRow(row);
+    ensureTrailingRow();
     updateRows();
     changeRoute();
+    (rows[index] || rows.at(-1))?.input.focus();
   });
-  rows.push(row);
-  list.append(node);
+  row.insert.addEventListener("click", () => {
+    const spare = rows.at(-1);
+    if (rows.length >= MAX_STOPS) {
+      if (!spare.trailing || spare.input.value.trim()) return;
+      removeRow(spare);
+    }
+    const inserted = insertRow(rows.indexOf(row) + 1);
+    changeRoute();
+    inserted.input.focus();
+  });
+  enableStopMovement(row);
+  list.insertBefore(node, rows[index]?.node || null);
+  rows.splice(index, 0, row);
   updateRows();
   return row;
 }
 
 function payload(edits) {
-  const included = rows.filter((row, i) => i !== rows.length - 1 || row.code || row.input.value.trim());
+  const included = rows.filter(row => !row.trailing || row.input.value.trim());
   const missing = included.find(row => !row.code);
   if (missing) {
     missing.input.focus();
@@ -233,7 +346,7 @@ start.addEventListener("click", () => {
   start.textContent = "＋ Новый маршрут";
   workspace.classList.add("active");
   editor.hidden = false;
-  appendRow().input.focus();
+  insertRow(0, true).input.focus();
 });
 
 logo.addEventListener("change", () => {
@@ -269,7 +382,7 @@ async function previewMap(proposed = lineEdits, adjusting = false) {
   busy = true;
   updateButtons();
   try {
-    message(adjusting ? "Проверяем изгиб по береговой линии…" : "Строим карту по воде…");
+    message(adjusting ? "Проверяем участок по береговой линии…" : "Строим карту по воде…");
     const result = await build("preview", proposed);
     if (snapshot !== revision) {
       message("Маршрут изменён. Обновите предпросмотр.");

@@ -93,9 +93,11 @@ def map_line_edits(data):
     if not isinstance(edits, list) or len(edits) > 24:
         raise RouteError("На одной карте можно сохранить до 24 правок линий.")
     for edit in edits:
-        if (not isinstance(edit, list) or len(edit) != 4 or type(edit[0]) is not int
-                or not 0 <= edit[0] < 128 or any(type(value) not in (int, float) for value in edit[1:])
-                or not 0 <= edit[1] <= 1 or any(not -1 <= value <= 1 for value in edit[2:])):
+        if (not isinstance(edit, list) or len(edit) not in (4, 5) or type(edit[0]) is not int
+                or not 0 <= edit[0] < 128 or any(type(value) not in (int, float) for value in edit[1:4])
+                or not 0 <= edit[1] <= 1 or any(not -1 <= value <= 1 for value in edit[2:4])
+                or (len(edit) == 5 and edit[4] not in ("smooth", "straighten"))
+                or (len(edit) == 5 and edit[4] == "straighten" and edit[2:4] != [0, 0])):
             raise RouteError("Проверьте положение исправленного участка.")
     return edits
 

@@ -45,9 +45,88 @@ def _interpolate(distances, vertices, requested):
     return np.column_stack([np.interp(requested, distances, component) for component in vertices.T])
 
 
+def bend_points(line):
+    """Keep distinct visible turns as controls, excluding the fixed endpoints."""
+    vertices = np.asarray(line.simplify(4).coords)
+    candidates = []
+    for a, b, c in zip(vertices, vertices[1:], vertices[2:]):
+        incoming, outgoing = b - a, c - b
+        scale = np.linalg.norm(incoming) * np.linalg.norm(outgoing)
+        if scale > 0 and incoming @ outgoing / scale < 0.966:
+            along = line.project(Point(b))
+            if 10 < along < line.length - 10:
+                candidates.append((incoming @ outgoing / scale, along, b))
+    controls = []
+    for _, along, b in sorted(candidates, key=lambda item: (item[0], item[1])):
+        if all(abs(along - drawn) >= 34 for drawn, _ in controls):
+            controls.append((along, b))
+    return sorted(controls, key=lambda item: item[0])
+
+
+def _bumped_line(line, at, displacement):
+    length = line.length
+    vertices = np.asarray(line.coords)
+    distances = np.r_[0, np.cumsum(np.linalg.norm(np.diff(vertices, axis=0), axis=1))]
+    requested = np.unique(np.r_[distances, np.arange(0, length, 7), at])
+    points = _interpolate(distances, vertices, requested)
+    radius = min(210, max(45, length * 0.24, np.linalg.norm(displacement) * 1.3))
+    proximity = np.clip(np.abs(requested - at) / radius, 0, 1)
+    ease = (1 - proximity ** 2) ** 2
+    taper = _ramp(np.minimum(requested, length - requested), min(36, length / 3))
+    trial = points + (ease * taper)[:, None] * displacement
+    trial[0], trial[-1] = vertices[0], vertices[-1]
+    return LineString(trial)
+
+
+def _unit(vector):
+    return vector / max(1e-8, np.linalg.norm(vector))
+
+
+def _tangent(line, at):
+    before = np.asarray(line.interpolate(max(0, at - 9)).coords[0])
+    after = np.asarray(line.interpolate(min(line.length, at + 9)).coords[0])
+    return _unit(after - before)
+
+
+def _bezier(a, b, incoming, outgoing):
+    reach = np.linalg.norm(b - a) * 0.30
+    p, q = a + reach * incoming, b - reach * outgoing
+    t = np.linspace(0, 1, 25)[:, None]
+    s = 1 - t
+    return s ** 3 * a + 3 * s ** 2 * t * p + 3 * s * t ** 2 * q + t ** 3 * b
+
+
+def _curve_candidates(line, at, displacement, straighten):
+    radius = min(245, max(58, line.length * 0.23, np.linalg.norm(displacement) * 1.45))
+    middle = np.asarray(line.interpolate(at).coords[0]) + displacement
+    for scale in (1, 0.75, 0.5, 0.32):
+        begin, end = max(0, at - radius * scale), min(line.length, at + radius * scale)
+        if min(at - begin, end - at) < 8:
+            continue
+        a = np.asarray(line.interpolate(begin).coords[0])
+        b = np.asarray(line.interpolate(end).coords[0])
+        incoming, outgoing = _tangent(line, begin), _tangent(line, end)
+        if straighten:
+            curves = (_bezier(a, b, incoming, outgoing), (a, b))
+        else:
+            tangent = _unit(b - a)
+            curves = (np.vstack((_bezier(a, middle, incoming, tangent)[:-1],
+                                 _bezier(middle, b, tangent, outgoing))),)
+        for curve in curves:
+            if straighten and LineString(curve).length >= end - begin - 1.5:
+                continue
+            yield LineString([*substring(line, 0, begin).coords[:-1], *curve,
+                              *substring(line, end, line.length).coords[1:]])
+
+
 def adjust_tracks(tracks, edits, transform, mask, center, width, height):
-    """Apply local bends to the plotted courses, preserving their water approaches."""
-    for index, fraction, dx, dy in edits:
+    """Apply local course edits while keeping both port approaches in place."""
+    def clear(line):
+        geographic = transform.transform(np.asarray(line.coords))
+        return (line.is_simple and np.all(np.abs(geographic[:, 0]) <= 180.00000001)
+                and mask.clear(tuple((x + center, y) for x, y in geographic)))
+
+    for index, fraction, dx, dy, *modes in edits:
         if index >= len(tracks):
             raise RouteError("Участок изменился. Обновите предпросмотр маршрута.")
         track = tracks[index]
@@ -55,20 +134,14 @@ def adjust_tracks(tracks, edits, transform, mask, center, width, height):
         length = track.line.length
         if length < 16:
             raise RouteError("Этот участок слишком короткий для правки.")
-        vertices = np.asarray(track.line.coords)
-        distances = np.r_[0, np.cumsum(np.linalg.norm(np.diff(vertices, axis=0), axis=1))]
-        requested = np.unique(np.r_[distances, np.arange(0, length, 7), length * fraction])
-        points = _interpolate(distances, vertices, requested)
-        radius = min(210, max(45, length * 0.24, np.linalg.norm(displacement) * 1.3))
-        proximity = np.clip(np.abs(requested - length * fraction) / radius, 0, 1)
-        ease = (1 - proximity ** 2) ** 2
-        taper = _ramp(np.minimum(requested, length - requested), min(36, length / 3))
-        trial = points + (ease * taper)[:, None] * displacement
-        trial[0], trial[-1] = vertices[0], vertices[-1]
-        line = LineString(trial)
-        geographic = transform.transform(trial)
-        if (not line.is_simple or np.any(np.abs(geographic[:, 0]) > 180.00000001)
-                or not mask.clear(tuple((x + center, y) for x, y in geographic))):
+        at = length * fraction
+        mode = modes[0] if modes else ""
+        trials = (_curve_candidates(track.line, at, displacement, mode == "straighten")
+                  if mode else (_bumped_line(track.line, at, displacement),))
+        line = next((trial for trial in trials if clear(trial)), None)
+        if line is None and mode == "straighten":
+            raise RouteError("Здесь спрямить линию по воде не удалось. Выберите другой сгиб.")
+        if line is None:
             raise RouteError("Этот изгиб пересекает сушу или создаёт петлю. Попробуйте сдвинуть линию в сторону воды.")
         tracks[index] = replace(track, line=line)
     return tracks

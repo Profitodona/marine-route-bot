@@ -30,7 +30,8 @@ h2 { font-size: 17px; font-weight: 700; }
 .panel-heading { padding: 20px 20px 12px; }
 .panel-heading p { font-size: 13px; color: var(--muted); margin-top: 6px; }
 .stops { margin: 0; padding: 0 18px 14px; list-style: none; }
-.stop { display: grid; grid-template-columns: 26px minmax(0, 1fr) 24px; align-items: start; gap: 8px; position: relative; padding: 8px 0; }
+.stop { display: grid; grid-template-columns: 26px minmax(0, 1fr) 27px; align-items: start; gap: 8px; position: relative; padding: 8px 0; }
+.stop:has(.insert-stop:not([hidden])) { padding-bottom: 15px; }
 .stop:not(:last-child)::before { content: ""; position: absolute; width: 1px; border-left: 1px dashed #91aab8; left: 12px; top: 36px; bottom: -13px; }
 .stop-number { width: 25px; height: 25px; margin-top: 8px; display: grid; place-items: center; background: #e5f1f1; color: #135c60; border: 1px solid #c5dede; font-size: 12px; font-weight: 700; border-radius: 50%; z-index: 1; }
 .port-field { position: relative; }
@@ -49,8 +50,24 @@ h2 { font-size: 17px; font-weight: 700; }
 .suggestions li:hover, .suggestions li[aria-selected=true] { background: #e6f4f3; }
 .suggestions code { color: var(--muted); font-size: 11px; }
 .suggestions .empty { color: var(--muted); cursor: default; }
-.remove { background: none; color: #5a6e79; border: 0; border-radius: 5px; font-size: 20px; padding: 0; margin-top: 6px; min-height: 26px; }
+.stop-actions { display: grid; align-content: start; justify-items: center; gap: 5px; padding-top: 3px; }
+.stop-action { display: grid; place-items: center; width: 26px; height: 28px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #516875; }
+.stop-action:disabled { opacity: .43; cursor: default; }
+.move-stop { touch-action: none; user-select: none; cursor: grab; }
+.move-stop:enabled:hover, .move-stop:active { color: var(--teal); background: #e5f1f1; }
+.move-stop:active { cursor: grabbing; }
+.grip-icon { width: 9px; height: 13px; background: radial-gradient(circle, currentColor 1.15px, transparent 1.3px) 0 0 / 4.5px 4.5px; }
 .remove:hover { color: #9c302a; background: #fff1ef; }
+.trash-icon { position: relative; width: 10px; height: 11px; margin-top: 4px; border: 1.4px solid currentColor; border-top: 0; border-radius: 0 0 2px 2px; }
+.trash-icon::before, .trash-icon::after { content: ""; position: absolute; background: currentColor; border-radius: 1px; }
+.trash-icon::before { width: 14px; height: 1.4px; top: -2px; left: -3.4px; }
+.trash-icon::after { width: 5px; height: 1.4px; top: -4px; left: 1px; }
+.insert-stop { position: absolute; z-index: 2; left: -2px; bottom: -11px; width: 29px; height: 26px; display: grid; place-items: center; border: 0; color: var(--teal); background: transparent; padding: 0; }
+.insert-stop span { display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid #91b9bc; border-radius: 50%; background: white; font-size: 17px; line-height: 1; }
+.insert-stop:hover span, .insert-stop:focus-visible span { background: #dceeee; }
+.stop.reordering { opacity: .58; }
+.stop.drop-before { box-shadow: inset 0 2px var(--teal); }
+.stop.drop-after { box-shadow: inset 0 -2px var(--teal); }
 .settings, .panel-actions { padding: 16px 20px; border-top: 1px solid var(--line); }
 .upload { display: flex; align-items: center; gap: 9px; border: 1px dashed #96b4bd; border-radius: 10px; padding: 9px; margin-top: 10px; cursor: pointer; }
 .upload:hover, .upload:focus-within { border-color: var(--teal); background: #f3fbfb; }
@@ -85,6 +102,10 @@ h2 { font-size: 17px; font-weight: 700; }
 .line-targets path:hover { stroke: #167a7940; }
 .map-lines[data-locked] .line-targets path, .map-lines[data-dragging] .line-targets path { pointer-events: none; }
 .line-draft { fill: none; stroke: #0c8b82; stroke-width: 2.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.line-bends circle { fill: white; stroke: var(--teal); stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; pointer-events: all; }
+.line-bends circle:hover, .line-bends circle.active { fill: #b6e4df; stroke: #135c60; stroke-width: 2.4; }
+.line-bends circle:focus-visible { outline: none; stroke: #0d514e; stroke-width: 3; }
+.map-lines[data-locked] .line-bends circle, .map-lines[data-dragging] .line-bends circle { pointer-events: none; }
 .map-layer { position: absolute; display: block; min-width: 0; margin: 0; border: 0; padding: 0; background: transparent; cursor: grab; touch-action: none; user-select: none; }
 .map-layer:active { cursor: grabbing; }
 .map-layer:hover, .map-layer:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }

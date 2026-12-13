@@ -63,13 +63,15 @@
             <svg id="map-lines" class="map-lines" aria-label="Линии маршрута" hidden>
               <g class="line-targets"></g>
               <path class="line-draft" hidden/>
+              <g class="line-bends"></g>
             </svg>
             <button type="button" class="map-layer" id="map-logo" aria-label="Переместить логотип" hidden><img alt="" draggable="false"></button>
             <button type="button" class="map-layer" id="map-inset" aria-label="Переместить мини-карту" hidden><img alt="" draggable="false"></button>
           </div>
         </div>
         <div class="map-tools" id="map-tools" hidden>
-          <p id="move-hint">Перетащите участок линии, мини-карту или логотип.</p>
+          <p id="move-hint">Нажмите на линию, чтобы увидеть точки сгибов. Мини-карту и логотип можно перетащить.</p>
+          <button type="button" class="text-button" id="straighten-bend" hidden>Спрямить сгиб</button>
           <button type="button" class="text-button" id="undo-line" hidden>Отменить правку линии</button>
           <button type="button" class="text-button" id="reset-placement" hidden>Автоматическое размещение</button>
         </div>
@@ -95,7 +97,14 @@
           </select>
         </div>
       </div>
-      <button type="button" class="remove" title="Удалить порт" aria-label="Удалить порт" hidden>×</button>
+      <div class="stop-actions">
+        <button type="button" class="stop-action move-stop" title="Перетащить строку. С клавиатуры — стрелки вверх и вниз"
+                aria-label="Переместить порт" hidden><span class="grip-icon" aria-hidden="true"></span></button>
+        <button type="button" class="stop-action remove" title="Удалить строку"
+                aria-label="Удалить порт" hidden><span class="trash-icon" aria-hidden="true"></span></button>
+      </div>
+      <button type="button" class="insert-stop" title="Вставить порт между строками"
+              aria-label="Вставить порт" hidden><span aria-hidden="true">+</span></button>
     </li>
   </template>
 </body>

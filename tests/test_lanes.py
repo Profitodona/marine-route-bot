@@ -4,7 +4,7 @@ from shapely.geometry import LineString, Point, box
 
 from marine_route.arrows import Track
 from marine_route.geography import LandMask
-from marine_route.lanes import _join_port_approaches, adjust_tracks, separate_tracks
+from marine_route.lanes import _join_port_approaches, adjust_tracks, bend_points, separate_tracks
 from marine_route.model import RouteError
 
 
@@ -96,3 +96,27 @@ def test_drag_rejects_a_bend_across_land():
     with pytest.raises(RouteError, match="пересекает сушу"):
         adjust_tracks(tracks, [(0, 0.5, 0, -0.15)], TO_GEOGRAPHY, island, 0, 400, 300)
     assert tracks[0].line.equals_exact(TRACK, 1e-8)
+
+
+def test_straightening_replaces_local_zigzags_and_keeps_the_ports():
+    line = LineString([(30, 150), (142, 150), (170, 170), (195, 141),
+                       (222, 169), (254, 150), (370, 150)])
+    bends = bend_points(line)
+    assert len(bends) >= 2
+    along, _ = min(bends, key=lambda bend: abs(bend[0] - line.length / 2))
+    for mode, shift in [("straighten", 0), ("smooth", -0.035)]:
+        edited, = adjust_tracks([Track(line, "#142e57", 2.2)], [(0, along / line.length, 0, shift, mode)],
+                                 TO_GEOGRAPHY, LandMask([]), 0, 400, 300)
+        assert edited.line.coords[0] == line.coords[0] and edited.line.coords[-1] == line.coords[-1]
+        assert len(bend_points(edited.line)) < len(bends)
+        assert edited.line.length < line.length
+
+
+def test_straighten_never_cuts_through_an_island():
+    route = LineString([(20, 100), (160, 100), (160, 170), (245, 170), (245, 100), (380, 100)])
+    island = LandMask([box(1.63, 0.85, 2.42, 1.67)])
+    tracks = [Track(route, "#142e57", 2.2)]
+    assert island.clear(tuple(map(tuple, TO_GEOGRAPHY.transform(route.coords))))
+    with pytest.raises(RouteError, match="по воде не удалось"):
+        adjust_tracks(tracks, [(0, 0.5, 0, 0, "straighten")], TO_GEOGRAPHY, island, 0, 400, 300)
+    assert tracks[0].line.equals_exact(route, 1e-8)

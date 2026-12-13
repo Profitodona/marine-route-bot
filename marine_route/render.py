@@ -20,7 +20,7 @@ from shapely.geometry import LineString, MultiPolygon, Point, box
 from .arrows import Track, place_arrows
 from .geography import LandMask, longitude, wrapped_lines
 from .insets import centered_frame, inset_guides, inset_layout
-from .lanes import adjust_tracks, separate_tracks
+from .lanes import adjust_tracks, bend_points, separate_tracks
 from .model import DIRECTIONS, ComputedRoute, RouteError
 
 FORMATS = ("png", "svg", "pdf")
@@ -239,6 +239,8 @@ def preview_layers(canvas, ax, mark, inset, tracks):
               "png": b64encode(output.getvalue()).decode("ascii")}
     result["tracks"] = [
         {"points": [(round(x, 2), round(height - y, 2)) for x, y in segmentize(track.line, 7).coords],
+         "bends": [(round(float(x), 2), round(float(height - y), 2), along / track.line.length)
+                   for along, (x, y) in bend_points(track.line)],
          "color": track.color}
         for track in tracks
     ]

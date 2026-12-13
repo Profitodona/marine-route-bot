@@ -122,10 +122,15 @@ class MapLineEditor {
     this.svg = document.getElementById("map-lines");
     this.targets = this.svg.querySelector(".line-targets");
     this.draft = this.svg.querySelector(".line-draft");
+    this.bends = this.svg.querySelector(".line-bends");
+    this.straighten = document.getElementById("straighten-bend");
     this.onDrop = onDrop;
     this.svg.addEventListener("pointermove", event => this.move(event));
     this.svg.addEventListener("pointerup", event => this.finish(event));
     this.svg.addEventListener("lostpointercapture", () => this.cancel());
+    this.straighten.addEventListener("click", () => {
+      if (this.selection) this.onDrop([this.selection.index, this.selection.fraction, 0, 0, "straighten"]);
+    });
   }
 
   path(points) {
@@ -145,16 +150,56 @@ class MapLineEditor {
       path.addEventListener("pointerdown", event => this.start(event, points, index));
       this.targets.append(path);
     });
+    if (this.selection && data.tracks[this.selection.index]) {
+      this.select(this.selection.index, this.selection.fraction);
+    } else {
+      this.clearSelection();
+    }
   }
 
   clear() {
     this.cancel();
     this.svg.setAttribute("hidden", "");
     this.targets.replaceChildren();
+    this.clearSelection();
+  }
+
+  clearSelection() {
+    this.selection = null;
+    this.bends.replaceChildren();
+    this.straighten.hidden = true;
   }
 
   lock(locked) {
     this.svg.toggleAttribute("data-locked", locked);
+    this.straighten.disabled = locked;
+  }
+
+  select(index, fraction) {
+    const track = this.data.tracks[index];
+    const closest = track.bends.reduce((best, bend) =>
+      !best || Math.abs(bend[2] - fraction) < Math.abs(best[2] - fraction) ? bend : best, null);
+    this.bends.replaceChildren();
+    this.selection = closest ? {index, fraction: closest[2]} : null;
+    this.straighten.hidden = !closest;
+    for (const [i, bend] of track.bends.entries()) {
+      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      circle.setAttribute("cx", bend[0]);
+      circle.setAttribute("cy", bend[1]);
+      circle.setAttribute("r", "12");
+      circle.setAttribute("tabindex", "0");
+      circle.setAttribute("role", "button");
+      circle.setAttribute("aria-label", `Сгиб ${i + 1}`);
+      circle.classList.toggle("active", bend === closest);
+      circle.addEventListener("pointerdown", event => this.start(event, track.points, index, bend[2]));
+      circle.addEventListener("keydown", event => {
+        if (!["Enter", " "].includes(event.key)) return;
+        event.preventDefault();
+        this.select(index, bend[2]);
+        this.straighten.focus();
+      });
+      this.bends.append(circle);
+    }
   }
 
   point(event) {
@@ -163,7 +208,7 @@ class MapLineEditor {
       (event.clientY - bounds.top) * this.data.height / bounds.height];
   }
 
-  start(event, points, index) {
+  start(event, points, index, fixedFraction = null) {
     if (event.button !== 0 || this.gesture || this.svg.hasAttribute("data-locked")) return;
     const origin = this.point(event);
     const lengths = [0];
@@ -187,6 +232,8 @@ class MapLineEditor {
     event.preventDefault();
     this.svg.setPointerCapture(event.pointerId);
     this.svg.setAttribute("data-dragging", "");
+    if (fixedFraction !== null) along = fixedFraction * lengths.at(-1);
+    this.select(index, along / lengths.at(-1));
     this.gesture = {origin, points, lengths, index, along, pointer: event.pointerId};
   }
 
@@ -200,14 +247,31 @@ class MapLineEditor {
     const [dx, dy] = this.shift(event);
     const {points, lengths, along} = this.gesture;
     const length = lengths.at(-1);
-    const radius = Math.min(210, Math.max(45, length * 0.24, Math.hypot(dx, dy) * 1.3));
-    const draft = points.map(([x, y], i) => {
-      const proximity = Math.min(1, Math.abs(lengths[i] - along) / radius);
-      const t = Math.min(1, Math.min(lengths[i], length - lengths[i]) / Math.min(36, length / 3));
-      const weight = (1 - proximity ** 2) ** 2 * t * t * (3 - 2 * t);
-      return [x + dx * weight, y + dy * weight];
-    });
-    this.draft.setAttribute("d", this.path(draft));
+    const radius = Math.min(245, Math.max(58, length * 0.23, Math.hypot(dx, dy) * 1.45));
+    const sample = distance => {
+      const at = Math.max(0, Math.min(distance, length));
+      const end = lengths.findIndex(value => value >= at);
+      if (end === 0) return points[0];
+      const f = (at - lengths[end - 1]) / (lengths[end] - lengths[end - 1]);
+      return points[end].map((value, i) => points[end - 1][i] + f * (value - points[end - 1][i]));
+    };
+    const begin = Math.max(0, along - radius);
+    const end = Math.min(length, along + radius);
+    const a = sample(begin);
+    const center = sample(along);
+    const middle = [center[0] + dx, center[1] + dy];
+    const b = sample(end);
+    const unit = (p, q) => {
+      const v = q.map((value, i) => value - p[i]);
+      const size = Math.max(0.001, Math.hypot(...v));
+      return v.map(value => value / size);
+    };
+    const tangent = unit(a, b);
+    const cubic = (p, q, first, last) => {
+      const reach = 0.30 * Math.hypot(q[0] - p[0], q[1] - p[1]);
+      return `C${p.map((value, i) => value + reach * first[i])} ${q.map((value, i) => value - reach * last[i])} ${q}`;
+    };
+    this.draft.setAttribute("d", `M${a} ${cubic(a, middle, unit(sample(begin - 9), sample(begin + 9)), tangent)} ${cubic(middle, b, tangent, unit(sample(end - 9), sample(end + 9)))}`);
     this.draft.removeAttribute("hidden");
   }
 
@@ -223,7 +287,7 @@ class MapLineEditor {
     const {index, along, lengths} = this.gesture;
     this.cancel();
     if (Math.hypot(dx, dy) >= 5) {
-      this.onDrop([index, along / lengths.at(-1), dx / this.data.width, dy / this.data.height]);
+      this.onDrop([index, along / lengths.at(-1), dx / this.data.width, dy / this.data.height, "smooth"]);
     }
   }
 }
