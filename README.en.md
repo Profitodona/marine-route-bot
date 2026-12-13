@@ -77,6 +77,10 @@ With the map data installed, start the editor using `docker compose -f compose.w
 
 Each direction applies from its stop to the next one. The round-trip option adds a return to the first port. A manually entered terminal appears on the stop label, using the catalog's port approach for the route. The editor supports a logo, a detail inset, and PNG, JPG, PDF, and SVG exports.
 
+Drag the inset and logo in the preview to position them for export. Dashed lines link the inset to the highlighted area. Use automatic placement to restore the initial layout.
+
+Drag a route segment to adjust its course. Port markers stay fixed and the revised line is checked against the land mask. You can undo the most recent line edit.
+
 ## Planned
 
 Natural-language editing alongside the existing slash commands.

@@ -1,3 +1,4 @@
+from base64 import b64encode
 from io import BytesIO
 from itertools import groupby
 import math
@@ -13,13 +14,13 @@ from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 from matplotlib.transforms import Bbox
 import numpy as np
 from PIL import Image, UnidentifiedImageError
-from shapely import get_parts, union_all
+from shapely import get_parts, segmentize, union_all
 from shapely.geometry import LineString, MultiPolygon, Point, box
 
 from .arrows import Track, place_arrows
 from .geography import LandMask, longitude, wrapped_lines
-from .insets import inset_layout
-from .lanes import separate_tracks
+from .insets import centered_frame, inset_guides, inset_layout
+from .lanes import adjust_tracks, separate_tracks
 from .model import DIRECTIONS, ComputedRoute, RouteError
 
 FORMATS = ("png", "svg", "pdf")
@@ -157,10 +158,10 @@ def draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, fontsi
     annotate_ports(ax, renderer, ports, occupied, [track.line for track in tracks], fontsize)
 
 
-def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center):
+def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, position=None):
     figure = ax.figure
     markers = tuple(tuple(ax.transData.transform((x, y))) for _, x, y in ports.values())
-    layout = inset_layout(ax.bbox, markers, occupied, [track.line for track in tracks])
+    layout = inset_layout(ax.bbox, markers, occupied, [track.line for track in tracks], position)
     if layout is None:
         return
     source, frame = layout
@@ -200,9 +201,58 @@ def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center):
     draw_routes(detail, cropped, inside)
     draw_annotations(detail, renderer, inside, cropped, mask, center,
                      [title.get_window_extent(renderer).padded(4)], fontsize=8.5)
+    return source, frame, detail
 
 
-def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: bytes | None = None) -> bytes:
+def figure_point(figure, position):
+    return (position[0] * figure.bbox.width, (1 - position[1]) * figure.bbox.height)
+
+
+def preview_layers(canvas, ax, mark, inset, tracks):
+    """Return one clean map plus the movable elements for the browser preview."""
+    width, height = canvas.get_width_height()
+
+    def rect(bbox):
+        return [float(bbox.x0), float(height - bbox.y1), float(bbox.width), float(bbox.height)]
+
+    def capture(artist, bbox):
+        artist.set_visible(True)
+        canvas.draw()
+        x, y, w, h = rect(bbox)
+        edges = math.floor(x), math.floor(y), math.ceil(x + w), math.ceil(y + h)
+        with Image.fromarray(np.asarray(canvas.buffer_rgba())) as image:
+            output = BytesIO()
+            image.crop(edges).save(output, "PNG")
+        artist.set_visible(False)
+        left, top, right, bottom = edges
+        return {"box": [left, top, right - left, bottom - top],
+                "png": b64encode(output.getvalue()).decode("ascii")}
+
+    source, frame, detail = inset or (None, None, None)
+    if detail is not None:
+        detail.set_visible(False)
+    if mark is not None:
+        mark.set_visible(False)
+    output = BytesIO()
+    canvas.print_png(output)
+    result = {"width": width, "height": height, "map": rect(ax.bbox),
+              "png": b64encode(output.getvalue()).decode("ascii")}
+    result["tracks"] = [
+        {"points": [(round(x, 2), round(height - y, 2)) for x, y in segmentize(track.line, 7).coords],
+         "color": track.color}
+        for track in tracks
+    ]
+    if mark is not None:
+        result["logo"] = capture(mark, mark.get_window_extent(canvas.get_renderer()))
+    if detail is not None:
+        result["inset"] = capture(detail, frame.padded(1))
+        result["inset"]["scale"] = round(frame.width / (0.235 * ax.bbox.width), 2)
+        result["source"] = rect(source)
+    return result
+
+
+def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: bytes | None = None,
+           *, placement=None, line_edits=(), interactive=False):
     if fmt not in FORMATS or not routes:
         raise RouteError("Укажите маршрут и один из форматов PNG, SVG, PDF.")
     center, limits, aspect = extent(routes)
@@ -220,6 +270,7 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
     legend_height = (1.35 * label_lines + 0.65 * (len(rows) - 1) + 2.8) * legend_font / 72
     panel = legend_height if legend_height > 1.65 else 0
     figure_height = 8 + panel
+    placement = placement or {}
     with matplotlib.rc_context({"path.simplify": False, "svg.fonttype": "path",
                                 "pdf.fonttype": 42, "text.parse_math": False}):
         figure = Figure(figsize=(12.8, figure_height), dpi=160, facecolor="white")
@@ -250,7 +301,11 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
                     tracks.append(Track(screen, color, spec.width))
                 for port, (x, y) in ((leg.start, leg.points[0]), (leg.end, leg.points[-1])):
                     ports[port.code] = labels_by_port[port.code], longitude(x - center), y
-        tracks = separate_tracks(tracks, ax.transData.inverted(), mask, center)
+        inverse = ax.transData.inverted()
+        tracks = separate_tracks(tracks, inverse, mask, center)
+        if line_edits:
+            tracks = adjust_tracks(tracks, line_edits, inverse, mask, center,
+                                   *canvas.get_width_height())
         draw_routes(ax, tracks, ports)
 
         options = dict(loc="upper left", facecolor="white", edgecolor="none", framealpha=0.94,
@@ -271,17 +326,40 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
             with Image.open(BytesIO(logo)) as image:
                 size = min(140 / image.width, 48 / image.height)
                 source = OffsetImage(np.array(image.convert("RGBA")), zoom=size)
-            mark = AnnotationBbox(source, (0.965, 0.955), xycoords="axes fraction",
-                                  box_alignment=(1, 1), pad=0.35, zorder=9,
-                                  bboxprops={"facecolor": "white", "edgecolor": "none", "alpha": 0.94})
+            center_logo = ax.transAxes.inverted().transform(figure_point(figure, placement["logo"])) if "logo" in placement else None
+            mark = AnnotationBbox(source, center_logo if center_logo is not None else (0.965, 0.955),
+                                  xycoords="axes fraction",
+                                  box_alignment=(0.5, 0.5) if center_logo is not None else (1, 1),
+                                  pad=0.35, zorder=9,
+                                  bboxprops={"facecolor": "white", "edgecolor": "none"})
+            mark.set_gid("map-logo")
             ax.add_artist(mark)
 
         canvas.draw()
         renderer = canvas.get_renderer()
+        if mark is not None and "logo" in placement:
+            bounds = mark.get_window_extent(renderer)
+            frame = centered_frame(ax.bbox, bounds.width, bounds.height, figure_point(figure, placement["logo"]))
+            position = (frame.x0 + frame.width / 2, frame.y0 + frame.height / 2)
+            mark.xy = mark.xybox = tuple(ax.transAxes.inverted().transform(position))
+            mark.update_positions(renderer)
         occupied = [item.get_window_extent(renderer) for item in (legend, footer, mark) if item is not None]
         draw_annotations(ax, renderer, ports, tracks, mask, center, occupied)
+        inset = None
         if any(route.spec.inset for route in routes):
-            draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center)
+            position = placement.get("inset")
+            anchor = (*figure_point(figure, position), position[2]) if position else None
+            inset = draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, anchor)
+        if interactive:
+            result = preview_layers(canvas, ax, mark, inset, tracks)
+            figure.clear()
+            return result
+        if inset is not None:
+            source, frame, _ = inset
+            for index, edge in enumerate(inset_guides(source, frame)):
+                xy = ax.transData.inverted().transform(edge)
+                ax.plot(*xy.T, color="#456675", lw=0.85, linestyle=(0, (3, 3)),
+                        zorder=3.5, gid=f"inset-link-{index}")
 
         output = BytesIO()
         figure.savefig(output, format=fmt)

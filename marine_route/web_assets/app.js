@@ -12,14 +12,18 @@ const preview = byId("preview");
 const logo = byId("logo");
 const inset = byId("inset");
 const loop = byId("loop");
+const undoLine = byId("undo-line");
+const placement = new MapPlacement(() => {
+  if (previewRevision === revision) message("Положение элементов сохранено для скачивания.");
+});
+const lineEditor = new MapLineEditor(proposal => previewMap([...lineEdits, proposal], true));
 const root = "/routebuilder";
 const rows = [];
 let nextId = 0;
 let revision = 0;
 let previewRevision = -1;
-let previewUrl = "";
-let png = null;
 let busy = false;
+let lineEdits = [];
 
 function message(text, isError = false) {
   status.textContent = text;
@@ -30,12 +34,21 @@ function updateButtons() {
   preview.disabled = busy;
   start.disabled = busy;
   download.disabled = busy || previewRevision !== revision;
+  placement.lock(busy);
+  lineEditor.lock(busy || previewRevision !== revision);
+  undoLine.hidden = !lineEdits.length;
+  undoLine.disabled = busy || previewRevision !== revision;
 }
 
 function edit() {
   revision++;
   updateButtons();
-  if (!busy && previewUrl) message("Маршрут изменён. Обновите предпросмотр.");
+  if (!busy && placement.data) message("Маршрут изменён. Обновите предпросмотр.");
+}
+
+function changeRoute() {
+  lineEdits = [];
+  edit();
 }
 
 function closeSuggestions(row) {
@@ -67,7 +80,7 @@ function choose(row, port) {
   closeSuggestions(row);
   if (rows.at(-1) === row && rows.length < 24) appendRow();
   updateRows();
-  edit();
+  changeRoute();
 }
 
 function paintSuggestions(row, results, fallback = "Порт не найден") {
@@ -130,7 +143,7 @@ function appendRow() {
   row.input.addEventListener("input", () => {
     row.code = "";
     updateRows();
-    edit();
+    changeRoute();
     search(row);
   });
   row.input.addEventListener("focus", () => { if (!row.code) search(row); });
@@ -154,10 +167,10 @@ function appendRow() {
     row.input.setAttribute("aria-activedescendant", item.id);
     item.scrollIntoView({block: "nearest"});
   });
-  row.terminal.addEventListener("input", edit);
+  row.terminal.addEventListener("input", changeRoute);
   row.direction.addEventListener("change", () => {
     row.direction.dataset.direction = row.direction.value;
-    edit();
+    changeRoute();
   });
   row.remove.addEventListener("click", () => {
     closeSuggestions(row);
@@ -165,7 +178,7 @@ function appendRow() {
     node.remove();
     if (rows.length === 0 || rows.at(-1).code) appendRow();
     updateRows();
-    edit();
+    changeRoute();
   });
   rows.push(row);
   list.append(node);
@@ -173,7 +186,7 @@ function appendRow() {
   return row;
 }
 
-function payload() {
+function payload(edits) {
   const included = rows.filter((row, i) => i !== rows.length - 1 || row.code || row.input.value.trim());
   const missing = included.find(row => !row.code);
   if (missing) {
@@ -185,19 +198,21 @@ function payload() {
   form.set("route", JSON.stringify({
     stops: included.map(row => ({code: row.code, terminal: row.terminal.value, direction: row.direction.value})),
     inset: inset.checked,
-    loop: loop.checked
+    loop: loop.checked,
+    placement: placement.positions,
+    lineEdits: edits
   }));
   if (logo.files[0]) form.set("logo", logo.files[0]);
   return form;
 }
 
-async function build(kind) {
-  const response = await fetch(`${root}/api/map/${kind}`, {method: "POST", body: payload()});
+async function build(kind, edits = lineEdits) {
+  const response = await fetch(`${root}/api/map/${kind}`, {method: "POST", body: payload(edits)});
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.error || "Не удалось создать карту.");
   }
-  return response.blob();
+  return kind === "preview" ? response.json() : response.blob();
 }
 
 start.addEventListener("click", () => {
@@ -205,9 +220,8 @@ start.addEventListener("click", () => {
   for (const row of rows) closeSuggestions(row);
   rows.length = 0;
   list.replaceChildren();
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = "";
-  png = null;
+  placement.clear();
+  lineEditor.clear();
   previewRevision = -1;
   loop.checked = false;
   image.src = `${root}/assets/example.png`;
@@ -215,7 +229,7 @@ start.addEventListener("click", () => {
   byId("map-title").textContent = "Пример карты";
   byId("export").hidden = true;
   message("");
-  edit();
+  changeRoute();
   start.textContent = "＋ Новый маршрут";
   workspace.classList.add("active");
   editor.hidden = false;
@@ -242,31 +256,35 @@ byId("clear-logo").addEventListener("click", () => {
   logo.dispatchEvent(new Event("change"));
 });
 inset.addEventListener("change", edit);
-loop.addEventListener("change", edit);
+loop.addEventListener("change", changeRoute);
+undoLine.addEventListener("click", () => previewMap(lineEdits.slice(0, -1), true));
+byId("reset-placement").addEventListener("click", () => {
+  placement.positions = {};
+  editor.requestSubmit();
+});
 
-editor.addEventListener("submit", async event => {
-  event.preventDefault();
+async function previewMap(proposed = lineEdits, adjusting = false) {
   if (busy) return;
   const snapshot = revision;
   busy = true;
   updateButtons();
   try {
-    message("Строим карту по воде…");
-    const result = await build("png");
+    message(adjusting ? "Проверяем изгиб по береговой линии…" : "Строим карту по воде…");
+    const result = await build("preview", proposed);
     if (snapshot !== revision) {
       message("Маршрут изменён. Обновите предпросмотр.");
       return;
     }
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    png = result;
-    previewUrl = URL.createObjectURL(result);
-    image.src = previewUrl;
+    image.src = `data:image/png;base64,${result.png}`;
     image.alt = "Предпросмотр созданной карты морского маршрута";
+    placement.show(result);
+    lineEditor.show(result);
+    lineEdits = proposed;
     byId("map-title").textContent = "Предпросмотр";
     byId("export").hidden = false;
     previewRevision = snapshot;
     message("Карта готова.");
-    if (matchMedia("(max-width: 840px)").matches) {
+    if (!adjusting && matchMedia("(max-width: 840px)").matches) {
       byId("map-title").scrollIntoView({block: "start"});
     }
   } catch (error) {
@@ -275,6 +293,11 @@ editor.addEventListener("submit", async event => {
     busy = false;
     updateButtons();
   }
+}
+
+editor.addEventListener("submit", event => {
+  event.preventDefault();
+  previewMap();
 });
 
 download.addEventListener("click", async () => {
@@ -284,7 +307,7 @@ download.addEventListener("click", async () => {
   busy = true;
   updateButtons();
   try {
-    const result = kind === "png" ? png : await build(kind);
+    const result = await build(kind);
     if (snapshot !== revision) {
       message("Маршрут изменён. Обновите предпросмотр.");
       return;

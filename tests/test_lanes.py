@@ -1,9 +1,11 @@
+import pytest
 from matplotlib.transforms import Affine2D
 from shapely.geometry import LineString, Point, box
 
 from marine_route.arrows import Track
 from marine_route.geography import LandMask
-from marine_route.lanes import _join_port_approaches, separate_tracks
+from marine_route.lanes import _join_port_approaches, adjust_tracks, separate_tracks
+from marine_route.model import RouteError
 
 
 TRACK = LineString([(30, 150), (370, 150)])
@@ -77,3 +79,20 @@ def test_port_tracks_keep_an_independent_crossing_farther_offshore():
     updated = _join_port_approaches(tracks, TO_GEOGRAPHY, LandMask([]), 0)
     assert updated[0].line.equals_exact(first, 1e-8)
     assert updated[1].line.equals_exact(second, 1e-8)
+
+
+def test_drag_bends_a_water_segment_but_keeps_both_ports_fixed():
+    tracks = [Track(TRACK, "#142e57", 2.2)]
+    edited, = adjust_tracks(tracks, [(0, 0.5, 0, -0.15)], TO_GEOGRAPHY, LandMask([]), 0, 400, 300)
+    assert edited.line.coords[0] == TRACK.coords[0]
+    assert edited.line.coords[-1] == TRACK.coords[-1]
+    assert edited.line.interpolate(0.5, normalized=True).y == pytest.approx(195)
+    assert edited.line.is_simple
+
+
+def test_drag_rejects_a_bend_across_land():
+    tracks = [Track(TRACK, "#142e57", 2.2)]
+    island = LandMask([box(1.9, 1.8, 2.1, 2.1)])
+    with pytest.raises(RouteError, match="пересекает сушу"):
+        adjust_tracks(tracks, [(0, 0.5, 0, -0.15)], TO_GEOGRAPHY, island, 0, 400, 300)
+    assert tracks[0].line.equals_exact(TRACK, 1e-8)

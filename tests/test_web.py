@@ -80,3 +80,36 @@ def test_web_routes_export_and_are_unlisted():
             invalid = await client.post("/routebuilder/api/map/png", data={"route": "{}"})
             assert invalid.status == 400
     asyncio.run(run())
+
+
+@pytest.mark.skipif("RUVYP" not in Catalog().ports, reason="Vostochny requires the full port catalog.")
+def test_preview_and_export_use_manual_element_positions():
+    async def run():
+        engine = RoutingEngine()
+        async with TestClient(TestServer(make_app(engine))) as client:
+            data = {"inset": True, "stops": [{"code": code} for code in ("KRPUS", "RUVVO", "RUVYP", "CNSGH")]}
+            logo = BytesIO()
+            Image.new("RGB", (80, 35), "navy").save(logo, "PNG")
+
+            async def submit(kind):
+                form = FormData()
+                form.add_field("route", json.dumps(data))
+                form.add_field("logo", logo.getvalue(), filename="test.png", content_type="image/png")
+                return await client.post(f"/routebuilder/api/map/{kind}", data=form)
+
+            default = await (await submit("preview")).json()
+            scale = default["inset"]["scale"]
+            data["placement"] = {"logo": [0.20, 0.30], "inset": [0.32, 0.72, scale]}
+            custom = await (await submit("preview")).json()
+            assert custom["source"] == default["source"]
+            for name in ("inset", "logo"):
+                x, y, w, h = custom[name]["box"]
+                assert (round((x + w / 2) / custom["width"], 2), round((y + h / 2) / custom["height"], 2)) == tuple(
+                    data["placement"][name][:2]
+                )
+                assert custom[name]["png"].startswith("iVBORw")
+            svg = await (await submit("svg")).read()
+            assert all(marker in svg for marker in (b'map-logo', b'inset-link-0', b'inset-link-1', b'Port detail'))
+            data["placement"]["logo"] = [5, 0.3]
+            assert (await submit("preview")).status == 400
+    asyncio.run(run())

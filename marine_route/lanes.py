@@ -9,6 +9,7 @@ from shapely.strtree import STRtree
 
 from .arrows import Track, neighbors, pose_at
 from .geography import LandMask
+from .model import RouteError
 
 
 def _lane_offset(tree, tracks, index, along):
@@ -42,6 +43,35 @@ def _ramp(distance, length):
 
 def _interpolate(distances, vertices, requested):
     return np.column_stack([np.interp(requested, distances, component) for component in vertices.T])
+
+
+def adjust_tracks(tracks, edits, transform, mask, center, width, height):
+    """Apply local bends to the plotted courses, preserving their water approaches."""
+    for index, fraction, dx, dy in edits:
+        if index >= len(tracks):
+            raise RouteError("Участок изменился. Обновите предпросмотр маршрута.")
+        track = tracks[index]
+        displacement = np.array([dx * width, -dy * height])
+        length = track.line.length
+        if length < 16:
+            raise RouteError("Этот участок слишком короткий для правки.")
+        vertices = np.asarray(track.line.coords)
+        distances = np.r_[0, np.cumsum(np.linalg.norm(np.diff(vertices, axis=0), axis=1))]
+        requested = np.unique(np.r_[distances, np.arange(0, length, 7), length * fraction])
+        points = _interpolate(distances, vertices, requested)
+        radius = min(210, max(45, length * 0.24, np.linalg.norm(displacement) * 1.3))
+        proximity = np.clip(np.abs(requested - length * fraction) / radius, 0, 1)
+        ease = (1 - proximity ** 2) ** 2
+        taper = _ramp(np.minimum(requested, length - requested), min(36, length / 3))
+        trial = points + (ease * taper)[:, None] * displacement
+        trial[0], trial[-1] = vertices[0], vertices[-1]
+        line = LineString(trial)
+        geographic = transform.transform(trial)
+        if (not line.is_simple or np.any(np.abs(geographic[:, 0]) > 180.00000001)
+                or not mask.clear(tuple((x + center, y) for x, y in geographic))):
+            raise RouteError("Этот изгиб пересекает сушу или создаёт петлю. Попробуйте сдвинуть линию в сторону воды.")
+        tracks[index] = replace(track, line=line)
+    return tracks
 
 
 def _fit_to_water(original, samples, shift, distance, transform, mask, center):

@@ -76,11 +76,36 @@ def route_from_request(data, catalog: Catalog) -> RouteSpec:
                      directions=tuple(directions[:-1]), terminals=tuple(terminals))
 
 
-def make_map(engine, spec, kind, logo):
+def map_placement(data):
+    placement = data.get("placement", {})
+    if not isinstance(placement, dict) or set(placement) - {"logo", "inset"}:
+        raise RouteError("Проверьте положение логотипа и мини-карты.")
+    for name, position in placement.items():
+        if (not isinstance(position, list) or len(position) != (3 if name == "inset" else 2)
+                or any(type(value) not in (int, float) or not 0 <= value <= 1 for value in position)
+                or (name == "inset" and position[2] not in (0.85, 1))):
+            raise RouteError("Укажите положение элементов внутри карты.")
+    return placement
+
+
+def map_line_edits(data):
+    edits = data.get("lineEdits", [])
+    if not isinstance(edits, list) or len(edits) > 24:
+        raise RouteError("На одной карте можно сохранить до 24 правок линий.")
+    for edit in edits:
+        if (not isinstance(edit, list) or len(edit) != 4 or type(edit[0]) is not int
+                or not 0 <= edit[0] < 128 or any(type(value) not in (int, float) for value in edit[1:])
+                or not 0 <= edit[1] <= 1 or any(not -1 <= value <= 1 for value in edit[2:])):
+            raise RouteError("Проверьте положение исправленного участка.")
+    return edits
+
+
+def make_map(engine, spec, kind, logo, placement, line_edits=()):
     if logo:
         logo = sanitize_logo(logo)
     computed = engine.calculate(spec)
-    raw = render((computed,), engine.mask, "png" if kind == "jpg" else kind, logo)
+    raw = render((computed,), engine.mask, "png" if kind in ("jpg", "preview") else kind, logo,
+                 placement=placement, line_edits=line_edits, interactive=kind == "preview")
     if kind != "jpg":
         return raw
     output = BytesIO()
@@ -117,14 +142,17 @@ def make_app(engine):
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
             raise web.HTTPForbidden()
         kind = request.match_info["kind"]
-        if kind not in TYPES:
+        if kind not in TYPES and kind != "preview":
             raise web.HTTPNotFound()
         if gate.locked():
             return web.json_response({"error": "Карта уже строится. Повторите через несколько секунд."},
                                      status=429, headers={"Retry-After": "3"})
         try:
             form = await request.post()
-            spec = route_from_request(json.loads(form.get("route", "")), engine.catalog)
+            data = json.loads(form.get("route", ""))
+            spec = route_from_request(data, engine.catalog)
+            placement = map_placement(data)
+            line_edits = map_line_edits(data)
             upload = form.get("logo")
             logo = upload.file.read(5_000_001) if isinstance(upload, web.FileField) else None
         except (ValueError, TypeError) as exc:
@@ -135,12 +163,14 @@ def make_app(engine):
                                      status=429, headers={"Retry-After": "3"})
         async with gate:
             try:
-                body = await asyncio.to_thread(make_map, engine, spec, kind, logo)
+                body = await asyncio.to_thread(make_map, engine, spec, kind, logo, placement, line_edits)
             except RouteError as exc:
                 return web.json_response({"error": str(exc)}, status=422)
             except Exception:
                 LOG.exception("Map rendering failed")
                 return web.json_response({"error": "Не удалось создать карту. Попробуйте ещё раз."}, status=500)
+        if kind == "preview":
+            return web.json_response(body, headers={"Cache-Control": "no-store"})
         return web.Response(body=body, content_type=TYPES[kind], headers={
             "Cache-Control": "no-store",
             "Content-Disposition": f'attachment; filename="routebuilder.{kind}"',
@@ -148,7 +178,7 @@ def make_app(engine):
 
     app.router.add_get(ROOT, page)
     app.router.add_get(ROOT + "/", page)
-    app.router.add_get(ROOT + r"/assets/{name:style\.css|app\.js|example\.png}", asset)
+    app.router.add_get(ROOT + r"/assets/{name:style\.css|app\.js|placement\.js|example\.png}", asset)
     app.router.add_get(ROOT + "/api/ports", ports)
     app.router.add_post(ROOT + "/api/map/{kind}", create)
     return app
