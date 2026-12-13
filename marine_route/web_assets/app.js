@@ -12,6 +12,7 @@ const preview = byId("preview");
 const logo = byId("logo");
 const inset = byId("inset");
 const loop = byId("loop");
+const styleSelect = byId("map-style");
 const undoLine = byId("undo-line");
 const placement = new MapPlacement(() => {
   if (previewRevision === revision) message("Положение элементов сохранено для скачивания.");
@@ -26,6 +27,7 @@ let previewRevision = -1;
 let busy = false;
 let lineEdits = [];
 let stopDrag = null;
+let mapStyles = [];
 
 function message(text, isError = false) {
   status.textContent = text;
@@ -35,6 +37,7 @@ function message(text, isError = false) {
 function updateButtons() {
   preview.disabled = busy;
   start.disabled = busy;
+  styleSelect.disabled = busy;
   download.disabled = busy || previewRevision !== revision;
   placement.lock(busy);
   lineEditor.lock(busy || previewRevision !== revision);
@@ -52,6 +55,39 @@ function changeRoute() {
   lineEdits = [];
   lineEditor.clearSelection();
   edit();
+}
+
+function paintSwatches() {
+  const swatches = byId("style-swatches");
+  const choice = mapStyles.find(item => item.id === styleSelect.value);
+  swatches.replaceChildren();
+  swatches.hidden = !choice;
+  for (const color of choice?.swatches || []) {
+    const swatch = document.createElement("span");
+    swatch.style.backgroundColor = color;
+    swatches.append(swatch);
+  }
+}
+
+async function loadMapStyles() {
+  try {
+    const response = await fetch(`${root}/api/styles`);
+    if (!response.ok) return;
+    mapStyles = await response.json();
+    const main = document.createElement("optgroup");
+    const worldwide = document.createElement("optgroup");
+    main.label = "HUB Shipping и FESCO";
+    worldwide.label = "Топ-10 контейнерных перевозчиков";
+    const current = styleSelect.value;
+    for (const {id, name} of mapStyles) {
+      (id === "hub" || id === "fesco" ? main : worldwide).append(new Option(name, id));
+    }
+    styleSelect.replaceChildren(main, worldwide);
+    styleSelect.value = current;
+    paintSwatches();
+  } catch {
+    // The default style is available even if the preset directory cannot be loaded.
+  }
 }
 
 function closeSuggestions(row) {
@@ -312,6 +348,7 @@ function payload(edits) {
     stops: included.map(row => ({code: row.code, terminal: row.terminal.value, direction: row.direction.value})),
     inset: inset.checked,
     loop: loop.checked,
+    style: styleSelect.value,
     placement: placement.positions,
     lineEdits: edits
   }));
@@ -370,6 +407,12 @@ byId("clear-logo").addEventListener("click", () => {
 });
 inset.addEventListener("change", edit);
 loop.addEventListener("change", changeRoute);
+styleSelect.addEventListener("change", () => {
+  const refresh = previewRevision === revision;
+  paintSwatches();
+  edit();
+  if (refresh) previewMap();
+});
 undoLine.addEventListener("click", () => previewMap(lineEdits.slice(0, -1), true));
 byId("reset-placement").addEventListener("click", () => {
   placement.positions = {};
@@ -439,3 +482,5 @@ download.addEventListener("click", async () => {
     updateButtons();
   }
 });
+
+loadMapStyles();

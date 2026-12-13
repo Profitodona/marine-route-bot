@@ -31,6 +31,11 @@
         <label class="toggle loop-toggle"><input type="checkbox" id="loop"> Кольцевой маршрут</label>
         <section class="settings" aria-label="Оформление">
           <h2>Оформление</h2>
+          <label class="style-label" for="map-style">Стиль карты</label>
+          <select id="map-style">
+            <option value="hub">HUB Shipping</option>
+          </select>
+          <div class="style-swatches" id="style-swatches" aria-hidden="true" hidden></div>
           <label class="upload" for="logo">
             <span class="upload-icon" aria-hidden="true">↑</span>
             <span><strong id="logo-name">Загрузить логотип</strong><small>PNG или JPEG до 5 МБ</small></span>

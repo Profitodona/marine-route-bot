@@ -11,6 +11,7 @@ from .model import RouteError, RouteSpec
 from .ports import Catalog, key
 from .render import render, sanitize_logo
 from .routing import RoutingEngine
+from .styles import HUB_STYLE, MAP_STYLES
 
 ROOT = "/routebuilder"
 ASSETS = Path(__file__).with_name("web_assets")
@@ -102,12 +103,12 @@ def map_line_edits(data):
     return edits
 
 
-def make_map(engine, spec, kind, logo, placement, line_edits=()):
+def make_map(engine, spec, kind, logo, placement, line_edits=(), *, style=HUB_STYLE):
     if logo:
         logo = sanitize_logo(logo)
     computed = engine.calculate(spec)
     raw = render((computed,), engine.mask, "png" if kind in ("jpg", "preview") else kind, logo,
-                 placement=placement, line_edits=line_edits, interactive=kind == "preview")
+                 style=style, placement=placement, line_edits=line_edits, interactive=kind == "preview")
     if kind != "jpg":
         return raw
     output = BytesIO()
@@ -140,6 +141,12 @@ def make_app(engine):
     async def ports(request):
         return web.json_response(match_ports(engine.catalog, request.query.get("q", "")[:60]))
 
+    async def styles(request):
+        return web.json_response([
+            {"id": key, "name": label.name, "swatches": label.swatches()}
+            for key, label in MAP_STYLES.items()
+        ])
+
     async def create(request):
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
             raise web.HTTPForbidden()
@@ -155,6 +162,10 @@ def make_app(engine):
             spec = route_from_request(data, engine.catalog)
             placement = map_placement(data)
             line_edits = map_line_edits(data)
+            style_id = data.get("style", "hub")
+            if not isinstance(style_id, str) or style_id not in MAP_STYLES:
+                raise RouteError("Выберите стиль карты из списка.")
+            style = MAP_STYLES[style_id]
             upload = form.get("logo")
             logo = upload.file.read(5_000_001) if isinstance(upload, web.FileField) else None
         except (ValueError, TypeError) as exc:
@@ -165,7 +176,7 @@ def make_app(engine):
                                      status=429, headers={"Retry-After": "3"})
         async with gate:
             try:
-                body = await asyncio.to_thread(make_map, engine, spec, kind, logo, placement, line_edits)
+                body = await asyncio.to_thread(make_map, engine, spec, kind, logo, placement, line_edits, style=style)
             except RouteError as exc:
                 return web.json_response({"error": str(exc)}, status=422)
             except Exception:
@@ -182,6 +193,7 @@ def make_app(engine):
     app.router.add_get(ROOT + "/", page)
     app.router.add_get(ROOT + r"/assets/{name:style\.css|app\.js|placement\.js|example\.png}", asset)
     app.router.add_get(ROOT + "/api/ports", ports)
+    app.router.add_get(ROOT + "/api/styles", styles)
     app.router.add_post(ROOT + "/api/map/{kind}", create)
     return app
 

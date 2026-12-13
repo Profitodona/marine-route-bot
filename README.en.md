@@ -77,6 +77,8 @@ With the map data installed, start the editor using `docker compose -f compose.w
 
 Each direction applies from its stop to the next one. The round-trip option adds a return to the first port. A manually entered terminal appears on the stop label, using the catalog's port approach for the route. The editor supports a logo, a detail inset, and PNG, JPG, PDF, and SVG exports.
 
+Choose a map style in the appearance settings. Presets cover HUB Shipping, FESCO and the ten largest container carriers by fleet capacity. The presets change the map, route and legend colors. Upload the logo separately. The CLI accepts `--style fesco`, for example. [Alphaliner ranking](https://alphaliner.axsmarine.com/PublicTop100/)
+
 Use the drag handles to reorder port calls, the plus button to insert a stop between rows, and the trash icon to delete one. To reorder with the keyboard, focus a handle and press Up or Down.
 
 Drag the inset and logo in the preview to position them for export. Dashed lines link the inset to the highlighted area. Use automatic placement to restore the initial layout.

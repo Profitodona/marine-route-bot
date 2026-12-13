@@ -21,13 +21,10 @@ from .arrows import Track, place_arrows
 from .geography import LandMask, longitude, wrapped_lines
 from .insets import centered_frame, inset_guides, inset_layout
 from .lanes import adjust_tracks, bend_points, separate_tracks
-from .model import DIRECTIONS, ComputedRoute, RouteError
+from .model import ComputedRoute, RouteError
+from .styles import HUB_STYLE, MapStyle
 
 FORMATS = ("png", "svg", "pdf")
-WATER = "#bdd9de"
-COAST = "#76c7d7"
-PORT = "#142e57"
-TEXT = "#17262d"
 
 
 def sanitize_logo(contents: bytes) -> bytes:
@@ -65,7 +62,7 @@ def extent(routes: tuple[ComputedRoute, ...]):
     return center, (-west_east, west_east, bottom, bottom + height), 1 / ratio
 
 
-def legend_rows(route: ComputedRoute, multiple: bool):
+def legend_rows(route: ComputedRoute, multiple: bool, style=HUB_STYLE):
     legs, spec = route.legs, route.spec
     names = (legs[0].start.name, *(leg.end.name for leg in legs))
     prefix = f"{spec.name}  |  " if multiple else ""
@@ -76,14 +73,15 @@ def legend_rows(route: ComputedRoute, multiple: bool):
             labels.setdefault(direction, []).append(" – ".join(names[indices[0]:indices[-1] + 2]))
         for direction, runs in labels.items():
             label = prefix + (direction or "Route") + "  |  " + " / ".join(runs)
-            yield Line2D([], [], color=DIRECTIONS.get(direction, spec.return_color), lw=spec.width), fill(
+            yield Line2D([], [], color=style.direction_color(direction, spec), lw=spec.width), fill(
                 label, width=106, break_on_hyphens=False)
         return
+    primary, returning = style.route_colors(spec)
     if spec.split is None:
-        groups = [(spec.color, prefix, names)]
+        groups = [(primary, prefix, names)]
     else:
-        groups = [(spec.color, prefix + "Outbound  |  ", names[:spec.split]),
-                  (spec.return_color, prefix + "Return  |  ", names[spec.split - 1:])]
+        groups = [(primary, prefix + "Outbound  |  ", names[:spec.split]),
+                  (returning, prefix + "Return  |  ", names[spec.split - 1:])]
     for color, label, ports in groups:
         text = fill(label + " – ".join(ports), width=106, break_on_hyphens=False)
         yield Line2D([], [], color=color, lw=spec.width), text
@@ -102,7 +100,7 @@ def port_call_labels(routes: tuple[ComputedRoute, ...]) -> dict[str, str]:
     return {code: f"{', '.join(visits)} · {name}" for code, (name, visits) in calls.items()}
 
 
-def annotate_ports(ax, renderer, ports, occupied, tracks, fontsize=11):
+def annotate_ports(ax, renderer, ports, occupied, tracks, fontsize=11, style=HUB_STYLE):
     positions = [(-10, -9), (10, 9), (-10, 9), (10, -9), (0, 15), (0, -16)]
     for name, x, y in ports.values():
         point = ax.transData.transform((x, y))
@@ -113,7 +111,7 @@ def annotate_ports(ax, renderer, ports, occupied, tracks, fontsize=11):
         for dx, dy in candidates:
             text = ax.annotate(name, (x, y), xytext=(dx, dy), textcoords="offset points",
                                ha="right" if dx < 0 else "left" if dx > 0 else "center",
-                               va="top" if dy < 0 else "bottom", color=TEXT,
+                               va="top" if dy < 0 else "bottom", color=style.text,
                                fontsize=fontsize, zorder=7, parse_math=False)
             bounds = text.get_window_extent(renderer).expanded(1.08, 1.15)
             footprint = box(bounds.x0 - 3, bounds.y0 - 3, bounds.x1 + 3, bounds.y1 + 3)
@@ -126,39 +124,39 @@ def annotate_ports(ax, renderer, ports, occupied, tracks, fontsize=11):
         else:
             # Keep the location identifiable when the port cluster is very dense.
             ax.annotate(name, (x, y), xytext=(5, 5), textcoords="offset points",
-                        fontsize=7, color=TEXT, zorder=7, clip_on=True, parse_math=False,
-                        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 1})
+                        fontsize=7, color=style.text, zorder=7, clip_on=True, parse_math=False,
+                        bbox={"facecolor": style.panel, "edgecolor": "none", "alpha": 0.8, "pad": 1})
 
 
-def draw_basemap(ax, land, borders, water, geographic):
+def draw_basemap(ax, land, borders, water, geographic, style):
     ax.spines["geo"].set_visible(False)
-    ax.add_geometries(land, geographic, facecolor="white", edgecolor=COAST,
+    ax.add_geometries(land, geographic, facecolor=style.land, edgecolor=style.coast,
                       linewidth=0.42, zorder=1)
-    ax.add_geometries(borders, geographic, facecolor="none", edgecolor=COAST,
+    ax.add_geometries(borders, geographic, facecolor="none", edgecolor=style.coast,
                       linewidth=0.41, zorder=2)
     if len(water):
-        ax.add_geometries(water, geographic, facecolor=WATER, edgecolor="none", zorder=3)
+        ax.add_geometries(water, geographic, facecolor=style.water, edgecolor="none", zorder=3)
 
 
-def draw_routes(ax, tracks, ports):
+def draw_routes(ax, tracks, ports, style):
     from_screen = ax.transData.inverted()
     for track in tracks:
         line = from_screen.transform(np.asarray(track.line.coords))
         ax.plot(*line.T, color=track.color, lw=track.width, solid_capstyle="round",
                 solid_joinstyle="round", zorder=4)
     ax.scatter([x for _, x, _ in ports.values()], [y for _, _, y in ports.values()],
-               s=36, color=PORT, edgecolor="white", linewidths=0.8, zorder=6)
+               s=style.marker_size, color=style.port, edgecolor=style.panel, linewidths=0.8, zorder=6)
 
 
-def draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, fontsize=11):
+def draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, style, fontsize=11):
     for _, x, y in ports.values():
         u, v = ax.transData.transform((x, y))
         occupied.append(Bbox.from_extents(u - 8, v - 8, u + 8, v + 8))
     place_arrows(ax, tracks, mask, center, occupied)
-    annotate_ports(ax, renderer, ports, occupied, [track.line for track in tracks], fontsize)
+    annotate_ports(ax, renderer, ports, occupied, [track.line for track in tracks], fontsize, style)
 
 
-def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, position=None):
+def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, style, position=None):
     figure = ax.figure
     markers = tuple(tuple(ax.transData.transform((x, y))) for _, x, y in ports.values())
     layout = inset_layout(ax.bbox, markers, occupied, [track.line for track in tracks], position)
@@ -171,20 +169,20 @@ def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, pos
     outline = box(*source.extents).boundary.difference(reserved)
     for edge in get_parts(outline):
         if not edge.is_empty:
-            ax.plot(*inverse.transform(edge.coords).T, color="#456675", lw=0.8,
+            ax.plot(*inverse.transform(edge.coords).T, color=style.guide, lw=0.8,
                     linestyle=(0, (3, 3)), zorder=3.5)
     detail = figure.add_axes(figure.transFigure.inverted().transform_bbox(frame).bounds,
-                             projection=ax.projection, facecolor=WATER, zorder=10, label="port-detail")
+                             projection=ax.projection, facecolor=style.water, zorder=10, label="port-detail")
     detail.set_xlim(bounds.x0, bounds.x1)
     detail.set_ylim(bounds.y0, bounds.y1)
     detail.set_aspect("auto")
-    draw_basemap(detail, *basemap)
+    draw_basemap(detail, *basemap, style)
     detail.spines["geo"].set_visible(True)
-    detail.spines["geo"].set_edgecolor("#456675")
+    detail.spines["geo"].set_edgecolor(style.guide)
     detail.spines["geo"].set_linewidth(1)
     title = detail.text(0.035, 0.95, "Port detail", transform=detail.transAxes,
-                        va="top", fontsize=8, fontweight="medium", color=TEXT, zorder=8,
-                        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.92, "pad": 2})
+                        va="top", fontsize=8, fontweight="medium", color=style.text, zorder=8,
+                        bbox={"facecolor": style.panel, "edgecolor": "none", "alpha": 0.92, "pad": 2})
     visible = box(*bounds.extents)
     inside = {code: port for code, port in ports.items() if bounds.contains(*port[1:])}
     cropped = []
@@ -198,9 +196,9 @@ def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, pos
                 coords.reverse()
             cropped.append(Track(LineString(detail.transData.transform(coords)),
                                  track.color, track.width * 0.85))
-    draw_routes(detail, cropped, inside)
+    draw_routes(detail, cropped, inside, style)
     draw_annotations(detail, renderer, inside, cropped, mask, center,
-                     [title.get_window_extent(renderer).padded(4)], fontsize=8.5)
+                     [title.get_window_extent(renderer).padded(4)], style, fontsize=8.5)
     return source, frame, detail
 
 
@@ -208,7 +206,7 @@ def figure_point(figure, position):
     return (position[0] * figure.bbox.width, (1 - position[1]) * figure.bbox.height)
 
 
-def preview_layers(canvas, ax, mark, inset, tracks):
+def preview_layers(canvas, ax, mark, inset, tracks, style):
     """Return one clean map plus the movable elements for the browser preview."""
     width, height = canvas.get_width_height()
 
@@ -236,7 +234,7 @@ def preview_layers(canvas, ax, mark, inset, tracks):
     output = BytesIO()
     canvas.print_png(output)
     result = {"width": width, "height": height, "map": rect(ax.bbox),
-              "png": b64encode(output.getvalue()).decode("ascii")}
+              "guide": style.guide, "png": b64encode(output.getvalue()).decode("ascii")}
     result["tracks"] = [
         {"points": [(round(x, 2), round(height - y, 2)) for x, y in segmentize(track.line, 7).coords],
          "bends": [(round(float(x), 2), round(float(height - y), 2), along / track.line.length)
@@ -254,7 +252,7 @@ def preview_layers(canvas, ax, mark, inset, tracks):
 
 
 def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: bytes | None = None,
-           *, placement=None, line_edits=(), interactive=False):
+           *, style: MapStyle = HUB_STYLE, placement=None, line_edits=(), interactive=False):
     if fmt not in FORMATS or not routes:
         raise RouteError("Укажите маршрут и один из форматов PNG, SVG, PDF.")
     center, limits, aspect = extent(routes)
@@ -265,7 +263,7 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
                MultiPolygon([box(left, south, right, north) for left, right in slabs if left < right]))
     land = mask.tree.geometries[mask.tree.query(visible)]
     water = mask.water_tree.geometries[mask.water_tree.query(visible)]
-    rows = [row for route in routes for row in legend_rows(route, len(routes) > 1)]
+    rows = [row for route in routes for row in legend_rows(route, len(routes) > 1, style)]
     handles, labels = zip(*rows)
     legend_font = 10 if len(rows) < 7 else 8.5
     label_lines = sum(label.count("\n") + 1 for label in labels)
@@ -275,29 +273,30 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
     placement = placement or {}
     with matplotlib.rc_context({"path.simplify": False, "svg.fonttype": "path",
                                 "pdf.fonttype": 42, "text.parse_math": False}):
-        figure = Figure(figsize=(12.8, figure_height), dpi=160, facecolor="white")
+        figure = Figure(figsize=(12.8, figure_height), dpi=160, facecolor=style.panel)
         canvas = FigureCanvasAgg(figure)
         shifted = ccrs.PlateCarree(central_longitude=center)
         geographic = ccrs.PlateCarree()
         ax = figure.add_axes((0, panel / figure_height, 1, 8 / figure_height),
-                             projection=shifted, facecolor=WATER)
+                             projection=shifted, facecolor=style.water)
         ax.set_xlim(limits[:2])
         ax.set_ylim(limits[2:])
         ax.set_aspect(aspect, adjustable="box")
         ax.apply_aspect()
         borders = [border for border in mask.boundaries if visible.intersects(border)]
         basemap = (land, borders, water, geographic)
-        draw_basemap(ax, *basemap)
+        draw_basemap(ax, *basemap, style)
 
         tracks = []
         ports = {}
         labels_by_port = port_call_labels(routes)
         for route in routes:
+            spec = route.spec
+            primary, return_color = style.route_colors(spec)
             for i, leg in enumerate(route.legs, 1):
-                spec = route.spec
                 returning = spec.split is not None and i >= spec.split
-                color = (DIRECTIONS.get(spec.directions[i - 1], spec.return_color) if any(spec.directions)
-                         else spec.return_color if returning else spec.color)
+                color = (style.direction_color(spec.directions[i - 1], spec) if any(spec.directions)
+                         else return_color if returning else primary)
                 for line in wrapped_lines(leg.points, center):
                     screen = LineString(ax.transData.transform(np.asarray(line.coords)))
                     tracks.append(Track(screen, color, spec.width))
@@ -308,11 +307,11 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
         if line_edits:
             tracks = adjust_tracks(tracks, line_edits, inverse, mask, center,
                                    *canvas.get_width_height())
-        draw_routes(ax, tracks, ports)
+        draw_routes(ax, tracks, ports, style)
 
-        options = dict(loc="upper left", facecolor="white", edgecolor="none", framealpha=0.94,
+        options = dict(loc="upper left", facecolor=style.panel, edgecolor="none", framealpha=0.94,
                        fontsize=legend_font, borderpad=0.9, labelspacing=0.65, handlelength=3.0,
-                       labelcolor=TEXT)
+                       labelcolor=style.text)
         if panel:
             legend = figure.legend(handles, labels, bbox_to_anchor=(0.035, panel / figure_height), **options)
         else:
@@ -321,8 +320,8 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
         if len(water):
             credit += "  •  © OpenStreetMap contributors"
         footer = ax.text(0.025, 0.025, credit + "  •  Schematic service map · Not for navigation",
-                         transform=ax.transAxes, fontsize=7.5, color="#456675", zorder=8,
-                         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.84, "pad": 3})
+                         transform=ax.transAxes, fontsize=7.5, color=style.guide, zorder=8,
+                         bbox={"facecolor": style.panel, "edgecolor": "none", "alpha": 0.84, "pad": 3})
         mark = None
         if logo:
             with Image.open(BytesIO(logo)) as image:
@@ -346,21 +345,21 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
             mark.xy = mark.xybox = tuple(ax.transAxes.inverted().transform(position))
             mark.update_positions(renderer)
         occupied = [item.get_window_extent(renderer) for item in (legend, footer, mark) if item is not None]
-        draw_annotations(ax, renderer, ports, tracks, mask, center, occupied)
+        draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, style)
         inset = None
         if any(route.spec.inset for route in routes):
             position = placement.get("inset")
             anchor = (*figure_point(figure, position), position[2]) if position else None
-            inset = draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, anchor)
+            inset = draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, style, anchor)
         if interactive:
-            result = preview_layers(canvas, ax, mark, inset, tracks)
+            result = preview_layers(canvas, ax, mark, inset, tracks, style)
             figure.clear()
             return result
         if inset is not None:
             source, frame, _ = inset
             for index, edge in enumerate(inset_guides(source, frame)):
                 xy = ax.transData.inverted().transform(edge)
-                ax.plot(*xy.T, color="#456675", lw=0.85, linestyle=(0, (3, 3)),
+                ax.plot(*xy.T, color=style.guide, lw=0.85, linestyle=(0, (3, 3)),
                         zorder=3.5, gid=f"inset-link-{index}")
 
         output = BytesIO()

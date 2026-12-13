@@ -82,6 +82,38 @@ def test_web_routes_export_and_are_unlisted():
     asyncio.run(run())
 
 
+def test_carrier_styles_change_the_chart_without_changing_the_route():
+    async def run():
+        engine = RoutingEngine()
+        async with TestClient(TestServer(make_app(engine))) as client:
+            response = await client.get("/routebuilder/api/styles")
+            styles = await response.json()
+            assert [item["id"] for item in styles] == [
+                "hub", "fesco", "msc", "maersk", "cma-cgm", "cosco",
+                "hapag-lloyd", "one", "evergreen", "hmm", "yang-ming", "zim",
+            ]
+            assert len({tuple(item["swatches"]) for item in styles}) == 12
+            data = {"loop": True, "stops": [
+                {"code": "CNSGH", "direction": "Eastbound"}, {"code": "KRPUS", "direction": "Eastbound"},
+                {"code": "RUVVO", "direction": "Westbound"},
+            ]}
+
+            async def submit(kind, style):
+                return await client.post(f"/routebuilder/api/map/{kind}",
+                                         data={"route": json.dumps({**data, "style": style})})
+
+            hub = await (await submit("preview", "hub")).json()
+            maersk = await (await submit("preview", "maersk")).json()
+            assert hub["png"] != maersk["png"]
+            assert [track["points"] for track in hub["tracks"]] == [track["points"] for track in maersk["tracks"]]
+            assert {track["color"] for track in maersk["tracks"]} == {"#007eab", "#203e5d"}
+            exported = await (await submit("svg", "maersk")).read()
+            assert all(text in exported for text in (b"#007eab", b"#203e5d", b"Eastbound", b"Westbound"))
+            invalid = await submit("png", "unknown")
+            assert invalid.status == 400
+    asyncio.run(run())
+
+
 @pytest.mark.skipif("RUVYP" not in Catalog().ports, reason="Vostochny requires the full port catalog.")
 def test_preview_and_export_use_manual_element_positions():
     async def run():

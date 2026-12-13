@@ -28,6 +28,7 @@ class MapPlacement {
       if (layer) button.firstElementChild.src = `data:image/png;base64,${layer.png}`;
     }
     this.guides.setAttribute("viewBox", `0 0 ${data.width} ${data.height}`);
+    this.guides.style.setProperty("--map-guide", data.guide || "#456675");
     this.paint();
   }
 

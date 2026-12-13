@@ -6,6 +6,7 @@ from .editing import new_route
 from .model import COLORS, RETURN_COLORS, RouteError
 from .render import FORMATS, render, sanitize_logo
 from .routing import RoutingEngine
+from .styles import MAP_STYLES
 
 
 def main():
@@ -18,6 +19,7 @@ def main():
     parser.add_argument("--width", type=float, default=2.2)
     parser.add_argument("--logo", type=Path)
     parser.add_argument("--inset", action="store_true", help="Zoom in on a group of close ports")
+    parser.add_argument("--style", choices=MAP_STYLES, default="hub", help="Map palette")
     args = parser.parse_args()
     fmt = args.output.suffix.lstrip(".").lower()
     if fmt not in FORMATS:
@@ -35,7 +37,7 @@ def main():
                            return_color=args.return_color or RETURN_COLORS[i])
             routes.append(engine.calculate(spec))
         logo = sanitize_logo(args.logo.read_bytes()) if args.logo else None
-        args.output.write_bytes(render(tuple(routes), engine.mask, fmt, logo))
+        args.output.write_bytes(render(tuple(routes), engine.mask, fmt, logo, style=MAP_STYLES[args.style]))
     except (RouteError, OSError) as exc:
         parser.exit(2, f"{exc}\n")
 
