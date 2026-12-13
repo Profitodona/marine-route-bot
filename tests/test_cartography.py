@@ -62,6 +62,33 @@ def test_south_brazil_ports_connect_through_their_estuaries(engine, reverse):
         assert LineString(leg.points).intersects(galheta)
 
 
+@pytest.mark.parametrize("japanese_port", ("Nagoya, Aichi", "Osaka"))
+def test_vladivostok_connects_to_japan_through_the_kanmon_strait(engine, japanese_port):
+    japan = engine.catalog.resolve(japanese_port).code
+    route = engine.calculate(RouteSpec("Japan service", (japan, "RUVVO", japan), split=2))
+    for leg in route.legs:
+        assert engine.mask.clear(leg.points)
+        assert LineString(leg.points).intersects(box(130.84, 33.88, 131.04, 34.05))
+
+
+@pytest.mark.parametrize(("asian_port", "max_km"), (
+    ("Shanghai", 11000), ("Vladivostok", 10000), ("Nagoya, Aichi", 9500), ("Osaka", 10000),
+))
+def test_seattle_uses_the_north_pacific_in_both_directions(engine, asian_port, max_km):
+    origin = engine.catalog.resolve(asian_port).code
+    seattle = engine.catalog.resolve("Seattle").code
+    route = engine.calculate(RouteSpec("Pacific service", (origin, seattle, origin), split=2))
+    for leg in route.legs:
+        assert engine.mask.clear(leg.points)
+        edges = tuple(zip(leg.points, leg.points[1:]))
+        assert sum(distance(a, b) for a, b in edges) < max_km
+        assert sum(abs(a[0] - b[0]) > 180 for a, b in edges) == 1
+        assert min(lat for _, lat in leg.points) > 25
+    center, (west, east, _, _), _ = extent((route,))
+    assert abs(center) > 160
+    assert east - west < 140
+
+
 @pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
 def test_turkish_schedule_port_names_have_a_continuous_water_route(engine):
     codes = engine.catalog.sequence("Istanbul (Mardas) → Safiport → Sanko")

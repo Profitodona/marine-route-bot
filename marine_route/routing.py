@@ -6,6 +6,7 @@ import math
 
 import networkx as nx
 import numpy as np
+from pyproj import Geod
 import searoute
 from searoute.searoute import setup_M, setup_P
 from shapely.geometry import LineString
@@ -13,6 +14,9 @@ from shapely.geometry import LineString
 from .geography import LandMask, land_mask, longitude, unwrap
 from .model import ComputedRoute, Leg, Port, RouteError, RouteSpec, XY
 from .ports import Catalog, DATA
+
+VLADIVOSTOK_EXIT: tuple[XY, ...] = ((131.80, 43.066), (131.75, 43.02), (131.685, 42.98),
+                                    (131.683, 42.91), (131.73, 42.86), (132.07, 42.60))
 
 # Commercial chart lanes with different centerlines for each direction.
 # Every resulting segment, including the port approaches, is still validated.
@@ -22,8 +26,7 @@ CHART_LANES: dict[tuple[str, str], tuple[XY, ...]] = {
     ("KRPUS", "RUVVO"): ((129.30, 35.10), (129.72, 35.66), (130.15, 37.25),
                          (130.69, 39.55), (131.25, 41.64), (131.79, 42.78),
                          (131.70, 42.89), (131.68, 42.97), (131.74, 43.01), (131.80, 43.066)),
-    ("RUVVO", "CNSGH"): ((131.80, 43.066), (131.75, 43.02), (131.685, 42.98),
-                         (131.683, 42.91), (131.73, 42.86), (132.07, 42.60), (132.31, 41.59),
+    ("RUVVO", "CNSGH"): (*VLADIVOSTOK_EXIT, (132.31, 41.59),
                          (132.15, 39.29), (131.45, 37.31), (130.41, 35.91),
                          (129.57, 35.27), (129.29, 34.77), (129.07, 34.35),
                          (128.23, 33.58), (126.51, 32.38), (124.42, 31.27),
@@ -51,6 +54,17 @@ ROUTE_VIA: dict[tuple[str, str], tuple[XY, ...]] = {
     ("TRDRC", "TRADY"): DARDANELLES[::-1],
     ("TRMAD", "TRADY"): DARDANELLES[::-1],
 }
+
+# Offshore waypoints stay south of the Aleutians. The shorter crossings from
+# China and Russia reach them through the Osumi and Tsugaru straits respectively.
+NORTH_PACIFIC: tuple[XY, ...] = ((150, 42.6), (-179, 50.7), (-125.2, 48.45))
+PACIFIC_VIA: dict[tuple[str, str], tuple[XY, ...]] = {
+    ("CNSGH", "USSEA"): ((129.98, 30.77), (130.75, 30.90), (131.55, 30.88), (136.25, 32.75),
+                         (141.65, 34.2), *NORTH_PACIFIC),
+    ("RUVVO", "USSEA"): (*VLADIVOSTOK_EXIT, (139.60, 41.42), (140.16, 41.37), (140.43, 41.50),
+                         (140.88, 41.62), (141.39, 41.54), (142.35, 41.50), *NORTH_PACIFIC),
+}
+WGS84 = Geod(ellps="WGS84")
 
 
 def distance(a: XY, b: XY) -> float:
@@ -263,11 +277,12 @@ class RoutingEngine:
             if self.mask.clear(points):
                 return _finish_leg(points, self.mask)
         departure, arrival = self._exit(start), self._exit(end)
-        via = ROUTE_VIA.get((start.code, end.code))
-        if via is None:
-            via = ROUTE_VIA.get((end.code, start.code), ())[::-1]
+        pair, reverse = (start.code, end.code), (end.code, start.code)
+        pacific = PACIFIC_VIA.get(pair) or PACIFIC_VIA.get(reverse, ())[::-1]
+        via = pacific or ROUTE_VIA.get(pair) or ROUTE_VIA.get(reverse, ())[::-1]
+        sail = self._sail_pacific if pacific else self._sail
         stops = (departure[-1], *via, arrival[-1])
-        offshore = tuple(point for p, q in zip(stops, stops[1:]) for point in self._sail(p, q))
+        offshore = tuple(point for p, q in zip(stops, stops[1:]) for point in sail(p, q))
         points = compact((*departure, *offshore, *reversed(arrival)))
         if not self.mask.clear(points):
             raise RouteError("Не удалось построить непрерывный маршрут по воде.")
@@ -284,6 +299,17 @@ class RoutingEngine:
                 raise RouteError(f"У {port.name} не удалось проверить выход к морю.")
             path.extend(connector[1:])
         return tuple(path)
+
+    def _sail_pacific(self, a: XY, b: XY) -> tuple[XY, ...]:
+        # Sample long segments on the ellipsoid before testing the entire arc.
+        intermediate = math.ceil(distance(a, b) / 80) - 1
+        if intermediate > 0:
+            arc = (a, *WGS84.npts(*a, *b, intermediate), b)
+            if self.mask.clear(arc):
+                return arc
+        if self.mask.clear((a, b)):
+            return a, b
+        return self._sail(a, b)
 
     def _sail(self, a: XY, b: XY) -> tuple[XY, ...]:
         if a == b:
@@ -311,7 +337,8 @@ class RoutingEngine:
                 repaired.append(b)
                 continue
             blocked += 1
-            detour = local_detour(a, b, self.mask) if blocked <= 4 else None
+            # Seto Inland Sea and similar coastal routes can need several short repairs in succession.
+            detour = local_detour(a, b, self.mask) if blocked <= 8 else None
             if detour is None:
                 return None
             repaired.extend(detour[1:])
