@@ -50,6 +50,27 @@ def test_alternate_names_with_slash_are_one_stop():
         catalog.resolve("Shanghai/Pusan")
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_south_brazil_ports_connect_through_their_estuaries(engine, reverse):
+    codes = engine.catalog.sequence("Itajai -  Paranagua  - Santos")
+    assert codes == ("BRITJ", "BRPNG", "BRSSZ")
+    incoming, outgoing = engine.calculate(RouteSpec("Brazil", codes[::-1] if reverse else codes)).legs
+    galheta = box(-48.37, -25.62, -48.28, -25.54)
+    assert incoming.points[-1] == outgoing.points[0] == incoming.end.approach
+    for leg in (incoming, outgoing):
+        assert engine.mask.clear(leg.points)
+        assert LineString(leg.points).intersects(galheta)
+
+
+@pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
+def test_turkish_schedule_port_names_have_a_continuous_water_route(engine):
+    codes = engine.catalog.sequence("Istanbul (Mardas) → Safiport → Sanko")
+    assert codes == ("TRMAD", "TRDRC", "TRADY")
+    route = engine.calculate(RouteSpec("Turkey", codes))
+    assert all(engine.mask.clear(leg.points) for leg in route.legs)
+    assert LineString(route.legs[-1].points).intersects(box(26.36, 40.12, 26.48, 40.23))
+
+
 @pytest.mark.skipif(not (DATA / "ports.csv").is_file(), reason="The full port catalog is optional.")
 def test_full_directory_disambiguates_ports():
     catalog = Catalog()

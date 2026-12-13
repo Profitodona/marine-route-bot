@@ -37,6 +37,22 @@ CHART_LANES: dict[tuple[str, str], tuple[XY, ...]] = {
 }
 
 
+# Seaward waypoints join ports inside estuaries to the offshore network.
+# Every connector follows water in the local shoreline mask.
+PORT_EXITS: dict[str, tuple[XY, ...]] = {
+    "BRPNG": ((-48.3161, -25.5671), (-48.22, -25.61)),
+    "BRSSZ": ((-46.309, -23.994), (-46.335, -24.015)),
+    "CNTAC": ((121.87, 31.4), (122.38, 31.29)),
+    "INIXY": ((70.079, 22.81),),
+    "INNSA": ((72.88, 18.846),),
+}
+DARDANELLES: tuple[XY, XY] = ((26.143615, 39.992927), (26.87, 40.45))
+ROUTE_VIA: dict[tuple[str, str], tuple[XY, ...]] = {
+    ("TRDRC", "TRADY"): DARDANELLES[::-1],
+    ("TRMAD", "TRADY"): DARDANELLES[::-1],
+}
+
+
 def distance(a: XY, b: XY) -> float:
     dx = math.radians(longitude(b[0] - a[0]))
     y1, y2 = map(math.radians, (a[1], b[1]))
@@ -187,6 +203,7 @@ class RoutingEngine:
                               if isinstance(p.get("port"), str)}
         self._edge_clear = lru_cache(maxsize=60_000)(self.mask.clear)
         self._anchor = lru_cache(maxsize=4096)(self._find_anchor)
+        self._exit = lru_cache(maxsize=4096)(self._port_exit)
         self._leg = lru_cache(maxsize=2048)(self._route_leg)
         self._extended_graph = lru_cache(maxsize=1)(self._with_canals)
 
@@ -245,7 +262,34 @@ class RoutingEngine:
             points = compact((a, *lane, b))
             if self.mask.clear(points):
                 return _finish_leg(points, self.mask)
+        departure, arrival = self._exit(start), self._exit(end)
+        via = ROUTE_VIA.get((start.code, end.code))
+        if via is None:
+            via = ROUTE_VIA.get((end.code, start.code), ())[::-1]
+        stops = (departure[-1], *via, arrival[-1])
+        offshore = tuple(point for p, q in zip(stops, stops[1:]) for point in self._sail(p, q))
+        points = compact((*departure, *offshore, *reversed(arrival)))
+        if not self.mask.clear(points):
+            raise RouteError("Не удалось построить непрерывный маршрут по воде.")
+        if is_return:
+            points = offset_return(points, self.mask)
+        return _finish_leg(points, self.mask)
 
+    def _port_exit(self, port: Port) -> tuple[XY, ...]:
+        path = [self._anchor(port)]
+        for waypoint in PORT_EXITS.get(port.code, ()):
+            part = (path[-1], waypoint)
+            connector = part if self.mask.clear(part) else local_detour(*part, self.mask)
+            if not connector:
+                raise RouteError(f"У {port.name} не удалось проверить выход к морю.")
+            path.extend(connector[1:])
+        return tuple(path)
+
+    def _sail(self, a: XY, b: XY) -> tuple[XY, ...]:
+        if a == b:
+            return (a,)
+        if distance(a, b) <= 300 and self.mask.clear((a, b)):
+            return a, b
         result = searoute.searoute(a, b, append_orig_dest=False, M=self.graph)
         seeds = compact((a, *result["geometry"]["coordinates"], b))
         if self.mask.clear(seeds):
@@ -254,9 +298,7 @@ class RoutingEngine:
             points = self._repair(seeds) or self._water_graph(a, b)
         if not points or not self.mask.clear(points):
             raise RouteError("Не удалось построить непрерывный маршрут по воде.")
-        if is_return:
-            points = offset_return(points, self.mask)
-        return _finish_leg(points, self.mask)
+        return points
 
     def _repair(self, points: tuple[XY, ...]) -> tuple[XY, ...] | None:
         wet_points = [point for point in points if self.mask.wet(point)]
@@ -300,6 +342,15 @@ class RoutingEngine:
 
     def _with_canals(self):
         graph = nx.Graph(self.graph)
+        start, end = DARDANELLES
+        passage = local_detour(start, end, self.mask)
+        if passage:
+            graph.add_edges_from(zip(passage, passage[1:]))
+            for endpoint in (start, end):
+                graph.add_edges_from(
+                    (endpoint, node) for node in self._nearest_nodes(endpoint, 24, 120)
+                    if node != endpoint and self._edge_clear(tuple(sorted((endpoint, node))))
+                )
         lanes = DATA / "canal_lanes.json"
         if not lanes.is_file():
             return graph

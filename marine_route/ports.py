@@ -16,6 +16,8 @@ PREFERRED_NAMES = {
     "tianjin": "CNTXG",
     "tianjinport": "CNTXG",
     "xingang": "CNTXG",
+    "hochiminh": "VNSGN",
+    "portklang": "MYPKG",
 }
 
 # Water-side map anchors for the control ports. The directory's coordinate
@@ -38,6 +40,22 @@ OVERRIDES = {
     "JPTYO": ("Tokyo", None, ("Tokio", "Токио")),
     "JPTYK": ("Toyama", None, ()),
     "GBFXT": ("Felixstowe", None, ()),
+    "BRITJ": ("Itajaí", (-48.613, -26.907), ("Itajai",)),
+    "BRPNG": ("Paranaguá", (-48.516667, -25.5), ("Paranagua",)),
+    "BRSSZ": ("Santos", (-46.316667, -23.933333), ()),
+    "CNTAC": ("Taicang", (121.24, 31.638), ("Taicang Port",)),
+    "IDBLW": ("Belawan", (98.7667, 3.9167), ("Belawan, Sumatra",)),
+    "IDSRG": ("Semarang", (110.42, -6.914), ("Tanjung Emas",)),
+    "INCOK": ("Kochi", (76.229, 9.967), ("Cochin",)),
+    "INIXY": ("Kandla", (70.115, 22.847), ("Deendayal Port",)),
+    "INNSA": ("Nhava Sheva", (72.895, 18.925), ("JNPA",)),
+    "INTUT": ("Tuticorin", (78.235, 8.755), ("Thoothukudi",)),
+    "MYPKG": ("Port Klang", (101.332, 2.972), ("Pelabuhan Klang",)),
+    "RUKGD": ("Kaliningrad", (19.835, 54.658), ()),
+    "TRADY": ("Sanko (Yumurtalık)", (35.815, 36.77), ("Sanko", "Sanko Port", "Yumurtalik", "TBH Port Adana")),
+    "TRDRC": ("Safiport (Derince)", (29.815, 40.748), ("Safiport", "Safiport Derince")),
+    "TRMAD": ("Istanbul (Mardaş)", (28.686, 40.955), ("Istanbul (Mardas)", "Mardas")),
+    "VNSGN": ("Ho Chi Minh City", (107.05, 10.333), ("Ho Chi Minh", "Saigon")),
 }
 
 # Terminal qualifiers use the parent port's checked water approach.
