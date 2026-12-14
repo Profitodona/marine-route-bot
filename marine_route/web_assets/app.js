@@ -14,10 +14,13 @@ const inset = byId("inset");
 const loop = byId("loop");
 const styleSelect = byId("map-style");
 const undoLine = byId("undo-line");
+const viewTools = byId("map-view");
+const defaultView = [1, 0, 0];
 const placement = new MapPlacement(() => {
   if (previewRevision === revision) message("Положение элементов сохранено для скачивания.");
 });
-const lineEditor = new MapLineEditor(proposal => previewMap([...lineEdits, proposal], true));
+const lineEditor = new MapLineEditor(([index, fraction, dx, dy, ...mode]) =>
+  previewMap([...lineEdits, [index, fraction, dx * viewScale, dy * viewScale, ...mode]], true));
 const root = "/routebuilder";
 const MAX_STOPS = 24;
 const rows = [];
@@ -26,6 +29,8 @@ let revision = 0;
 let previewRevision = -1;
 let busy = false;
 let lineEdits = [];
+let mapView = defaultView;
+let viewScale = 1;
 let stopDrag = null;
 let mapStyles = [];
 
@@ -43,6 +48,14 @@ function updateButtons() {
   lineEditor.lock(busy || previewRevision !== revision);
   undoLine.hidden = !lineEdits.length;
   undoLine.disabled = busy || previewRevision !== revision;
+  const [zoom, x, y] = mapView;
+  byId("view-zoom").textContent = `${Math.round(100 / viewScale)}%`;
+  for (const control of viewTools.querySelectorAll("button")) {
+    const action = control.dataset.view;
+    control.disabled = busy || previewRevision !== revision ||
+      (action === "in" && zoom >= 1.2) || (action === "out" && zoom <= 0.8) ||
+      (action === "reset" && zoom === 1 && Math.abs(x) < 0.00001 && Math.abs(y) < 0.00001);
+  }
 }
 
 function edit() {
@@ -335,7 +348,7 @@ function insertRow(index, trailing = false) {
   return row;
 }
 
-function payload(edits) {
+function payload(edits, view) {
   const included = rows.filter(row => !row.trailing || row.input.value.trim());
   const missing = included.find(row => !row.code);
   if (missing) {
@@ -350,14 +363,15 @@ function payload(edits) {
     loop: loop.checked,
     style: styleSelect.value,
     placement: placement.positions,
+    view,
     lineEdits: edits
   }));
   if (logo.files[0]) form.set("logo", logo.files[0]);
   return form;
 }
 
-async function build(kind, edits = lineEdits) {
-  const response = await fetch(`${root}/api/map/${kind}`, {method: "POST", body: payload(edits)});
+async function build(kind, edits = lineEdits, view = mapView) {
+  const response = await fetch(`${root}/api/map/${kind}`, {method: "POST", body: payload(edits, view)});
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.error || "Не удалось создать карту.");
@@ -372,6 +386,9 @@ start.addEventListener("click", () => {
   list.replaceChildren();
   placement.clear();
   lineEditor.clear();
+  mapView = defaultView;
+  viewScale = 1;
+  viewTools.hidden = true;
   previewRevision = -1;
   loop.checked = false;
   image.src = `${root}/assets/example.png`;
@@ -414,19 +431,36 @@ styleSelect.addEventListener("change", () => {
   if (refresh) previewMap();
 });
 undoLine.addEventListener("click", () => previewMap(lineEdits.slice(0, -1), true));
+viewTools.addEventListener("click", event => {
+  const action = event.target.closest("[data-view]")?.dataset.view;
+  if (!action || busy || previewRevision !== revision) return;
+  const [zoom, x, y] = mapView;
+  const step = 0.05;
+  const offsets = {left: [-step, 0], right: [step, 0], up: [0, step], down: [0, -step]};
+  let next = defaultView;
+  if (action === "in" || action === "out") {
+    const tenths = Math.round(zoom * 10) + (action === "in" ? 1 : -1);
+    next = [Math.max(8, Math.min(12, tenths)) / 10, x, y];
+  } else if (action !== "reset") {
+    const [dx, dy] = offsets[action];
+    next = [zoom, Math.max(-0.5, Math.min(0.5, x + dx)), Math.max(-0.5, Math.min(0.5, y + dy))];
+  }
+  previewMap(lineEdits, false, next);
+});
 byId("reset-placement").addEventListener("click", () => {
   placement.positions = {};
   editor.requestSubmit();
 });
 
-async function previewMap(proposed = lineEdits, adjusting = false) {
+async function previewMap(proposed = lineEdits, adjusting = false, requestedView = mapView) {
   if (busy) return;
   const snapshot = revision;
+  const changingView = requestedView !== mapView;
   busy = true;
   updateButtons();
   try {
     message(adjusting ? "Проверяем участок по береговой линии…" : "Строим карту по воде…");
-    const result = await build("preview", proposed);
+    const result = await build("preview", proposed, requestedView);
     if (snapshot !== revision) {
       message("Маршрут изменён. Обновите предпросмотр.");
       return;
@@ -436,11 +470,14 @@ async function previewMap(proposed = lineEdits, adjusting = false) {
     placement.show(result);
     lineEditor.show(result);
     lineEdits = proposed;
+    mapView = result.view || defaultView;
+    viewScale = result.viewScale || 1;
+    viewTools.hidden = false;
     byId("map-title").textContent = "Предпросмотр";
     byId("export").hidden = false;
     previewRevision = snapshot;
     message("Карта готова.");
-    if (!adjusting && matchMedia("(max-width: 840px)").matches) {
+    if (!adjusting && !changingView && matchMedia("(max-width: 840px)").matches) {
       byId("map-title").scrollIntoView({block: "start"});
     }
   } catch (error) {

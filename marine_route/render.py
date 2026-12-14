@@ -7,7 +7,7 @@ import warnings
 
 import cartopy.crs as ccrs
 import matplotlib
-from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
@@ -62,6 +62,29 @@ def extent(routes: tuple[ComputedRoute, ...]):
     return center, (-west_east, west_east, bottom, bottom + height), 1 / ratio
 
 
+def adjust_view(routes, center, limits, view):
+    zoom, shift_x, shift_y = view
+    west, east, south, north = limits
+    width, height = east - west, north - south
+    xs, ys = zip(*((longitude(x - center), y) for route in routes
+                   for leg in route.legs for x, y in leg.points))
+    # Keep the entire route in view even after a zoom or pan.
+    scale = max(1 / zoom, (max(xs) - min(xs)) / (0.96 * width), (max(ys) - min(ys)) / (0.96 * height))
+    scale = min(scale, 360 / width, 180 / height)
+
+    def axis(low, high, world, half, wanted):
+        margin = min(half * 0.04, max(0, half - (high - low) / 2))
+        first = max(-world + half, high - half + margin)
+        last = min(world - half, low + half - margin)
+        return min(max(wanted, first), last)
+
+    mid_y = (south + north) / 2
+    half_x, half_y = width * scale / 2, height * scale / 2
+    x = axis(min(xs), max(xs), 180, half_x, shift_x * width)
+    y = axis(min(ys), max(ys), 90, half_y, mid_y + shift_y * height)
+    return (x - half_x, x + half_x, y - half_y, y + half_y), (zoom, x / width, (y - mid_y) / height)
+
+
 def legend_rows(route: ComputedRoute, multiple: bool, style=HUB_STYLE):
     legs, spec = route.legs, route.spec
     names = (legs[0].start.name, *(leg.end.name for leg in legs))
@@ -102,7 +125,8 @@ def port_call_labels(routes: tuple[ComputedRoute, ...]) -> dict[str, str]:
 
 def annotate_ports(ax, renderer, ports, occupied, tracks, fontsize=11, style=HUB_STYLE):
     positions = [(-10, -9), (10, 9), (-10, 9), (10, -9), (0, 15), (0, -16)]
-    for name, x, y in ports.values():
+    labels = {}
+    for code, (name, x, y) in ports.items():
         point = ax.transData.transform((x, y))
         inward = -1 if point[0] > ax.bbox.x0 + ax.bbox.width / 2 else 1
         nearby = sorted(positions, key=lambda offset: offset[0] * inward < 0)
@@ -123,9 +147,11 @@ def annotate_ports(ax, renderer, ports, occupied, tracks, fontsize=11, style=HUB
             text.remove()
         else:
             # Keep the location identifiable when the port cluster is very dense.
-            ax.annotate(name, (x, y), xytext=(5, 5), textcoords="offset points",
-                        fontsize=7, color=style.text, zorder=7, clip_on=True, parse_math=False,
-                        bbox={"facecolor": style.panel, "edgecolor": "none", "alpha": 0.8, "pad": 1})
+            text = ax.annotate(name, (x, y), xytext=(5, 5), textcoords="offset points",
+                               fontsize=7, color=style.text, zorder=7, clip_on=True, parse_math=False,
+                               bbox={"facecolor": style.panel, "edgecolor": "none", "alpha": 0.8, "pad": 1})
+        labels[code] = text
+    return labels
 
 
 def draw_basemap(ax, land, borders, water, geographic, style):
@@ -153,7 +179,7 @@ def draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, style,
         u, v = ax.transData.transform((x, y))
         occupied.append(Bbox.from_extents(u - 8, v - 8, u + 8, v + 8))
     place_arrows(ax, tracks, mask, center, occupied)
-    annotate_ports(ax, renderer, ports, occupied, [track.line for track in tracks], fontsize, style)
+    return annotate_ports(ax, renderer, ports, occupied, [track.line for track in tracks], fontsize, style)
 
 
 def draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, style, position=None):
@@ -206,25 +232,57 @@ def figure_point(figure, position):
     return (position[0] * figure.bbox.width, (1 - position[1]) * figure.bbox.height)
 
 
-def preview_layers(canvas, ax, mark, inset, tracks, style):
+def move_port_labels(ax, renderer, labels, placements):
+    pixels_per_point = renderer.points_to_pixels(1)
+    for code, position in placements.items():
+        if code not in labels:
+            continue
+        text = labels[code]
+        bounds = text.get_window_extent(renderer).padded(3)
+        u, v = ax.transData.transform(text.xy)
+        dx, dy = position
+        figure = ax.figure.bbox
+        target = centered_frame(ax.bbox, bounds.width, bounds.height,
+                                (u + dx * figure.width, v - dy * figure.height), margin=7)
+        x, y = text.get_position()
+        text.set_position((x + (target.x0 - bounds.x0) / pixels_per_point,
+                           y + (target.y0 - bounds.y0) / pixels_per_point))
+
+
+def preview_layers(canvas, ax, mark, inset, tracks, labels, view, style):
     """Return one clean map plus the movable elements for the browser preview."""
     width, height = canvas.get_width_height()
 
     def rect(bbox):
         return [float(bbox.x0), float(height - bbox.y1), float(bbox.width), float(bbox.height)]
 
-    def capture(artist, bbox):
-        artist.set_visible(True)
-        canvas.draw()
+    def crop(buffer, bbox):
         x, y, w, h = rect(bbox)
         edges = math.floor(x), math.floor(y), math.ceil(x + w), math.ceil(y + h)
-        with Image.fromarray(np.asarray(canvas.buffer_rgba())) as image:
+        with Image.fromarray(np.asarray(buffer)) as image:
             output = BytesIO()
             image.crop(edges).save(output, "PNG")
-        artist.set_visible(False)
         left, top, right, bottom = edges
         return {"box": [left, top, right - left, bottom - top],
                 "png": b64encode(output.getvalue()).decode("ascii")}
+
+    def capture(artist, bbox):
+        artist.set_visible(True)
+        canvas.draw()
+        layer = crop(canvas.buffer_rgba(), bbox)
+        artist.set_visible(False)
+        return layer
+
+    text_renderer = RendererAgg(width, height, canvas.figure.dpi)
+    label_layers = []
+    for code, text in labels.items():
+        text_renderer.clear()
+        text.draw(text_renderer)
+        layer = crop(text_renderer.buffer_rgba(), text.get_window_extent(text_renderer).padded(3))
+        u, v = ax.transData.transform(text.xy)
+        label_layers.append({"key": code, "text": text.get_text(),
+                             "anchor": [float(u) / width, 1 - float(v) / height], **layer})
+        text.set_visible(False)
 
     source, frame, detail = inset or (None, None, None)
     if detail is not None:
@@ -233,7 +291,7 @@ def preview_layers(canvas, ax, mark, inset, tracks, style):
         mark.set_visible(False)
     output = BytesIO()
     canvas.print_png(output)
-    result = {"width": width, "height": height, "map": rect(ax.bbox),
+    result = {"width": width, "height": height, "map": rect(ax.bbox), "labels": label_layers, "view": view,
               "guide": style.guide, "png": b64encode(output.getvalue()).decode("ascii")}
     result["tracks"] = [
         {"points": [(round(x, 2), round(height - y, 2)) for x, y in segmentize(track.line, 7).coords],
@@ -252,10 +310,13 @@ def preview_layers(canvas, ax, mark, inset, tracks, style):
 
 
 def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: bytes | None = None,
-           *, style: MapStyle = HUB_STYLE, placement=None, line_edits=(), interactive=False):
+           *, style: MapStyle = HUB_STYLE, placement=None, line_edits=(), view=(1, 0, 0), interactive=False):
     if fmt not in FORMATS or not routes:
         raise RouteError("Укажите маршрут и один из форматов PNG, SVG, PDF.")
-    center, limits, aspect = extent(routes)
+    center, original_limits, aspect = extent(routes)
+    limits = original_limits
+    if view != (1, 0, 0):
+        limits, view = adjust_view(routes, center, limits, view)
     west, east, south, north = limits
     slabs = [(max(-180, center + west + offset), min(180, center + east + offset))
              for offset in (-360, 0, 360)]
@@ -279,14 +340,12 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
         geographic = ccrs.PlateCarree()
         ax = figure.add_axes((0, panel / figure_height, 1, 8 / figure_height),
                              projection=shifted, facecolor=style.water)
-        ax.set_xlim(limits[:2])
-        ax.set_ylim(limits[2:])
+        ax.set_xlim(original_limits[:2])
+        ax.set_ylim(original_limits[2:])
         ax.set_aspect(aspect, adjustable="box")
         ax.apply_aspect()
         borders = [border for border in mask.boundaries if visible.intersects(border)]
         basemap = (land, borders, water, geographic)
-        draw_basemap(ax, *basemap, style)
-
         tracks = []
         ports = {}
         labels_by_port = port_call_labels(routes)
@@ -302,11 +361,19 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
                     tracks.append(Track(screen, color, spec.width))
                 for port, (x, y) in ((leg.start, leg.points[0]), (leg.end, leg.points[-1])):
                     ports[port.code] = labels_by_port[port.code], longitude(x - center), y
-        inverse = ax.transData.inverted()
+        inverse = ax.transData.inverted().frozen()
         tracks = separate_tracks(tracks, inverse, mask, center)
         if line_edits:
             tracks = adjust_tracks(tracks, line_edits, inverse, mask, center,
                                    *canvas.get_width_height())
+        if limits != original_limits:
+            ax.set_xlim(limits[:2])
+            ax.set_ylim(limits[2:])
+            ax.apply_aspect()
+            to_view = inverse + ax.transData
+            tracks = [Track(LineString(to_view.transform(track.line.coords)), track.color, track.width)
+                      for track in tracks]
+        draw_basemap(ax, *basemap, style)
         draw_routes(ax, tracks, ports, style)
 
         options = dict(loc="upper left", facecolor=style.panel, edgecolor="none", framealpha=0.94,
@@ -345,14 +412,16 @@ def render(routes: tuple[ComputedRoute, ...], mask: LandMask, fmt="png", logo: b
             mark.xy = mark.xybox = tuple(ax.transAxes.inverted().transform(position))
             mark.update_positions(renderer)
         occupied = [item.get_window_extent(renderer) for item in (legend, footer, mark) if item is not None]
-        draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, style)
+        labels = draw_annotations(ax, renderer, ports, tracks, mask, center, occupied, style)
+        move_port_labels(ax, renderer, labels, placement.get("labels", {}))
         inset = None
         if any(route.spec.inset for route in routes):
             position = placement.get("inset")
             anchor = (*figure_point(figure, position), position[2]) if position else None
             inset = draw_inset(ax, renderer, tracks, ports, occupied, basemap, mask, center, style, anchor)
         if interactive:
-            result = preview_layers(canvas, ax, mark, inset, tracks, style)
+            result = preview_layers(canvas, ax, mark, inset, tracks, labels, view, style)
+            result["viewScale"] = (east - west) / (original_limits[1] - original_limits[0])
             figure.clear()
             return result
         if inset is not None:

@@ -70,12 +70,27 @@
               <path class="line-draft" hidden/>
               <g class="line-bends"></g>
             </svg>
+            <div id="map-labels" aria-label="Подписи портов"></div>
             <button type="button" class="map-layer" id="map-logo" aria-label="Переместить логотип" hidden><img alt="" draggable="false"></button>
             <button type="button" class="map-layer" id="map-inset" aria-label="Переместить мини-карту" hidden><img alt="" draggable="false"></button>
           </div>
         </div>
+        <div class="map-view" id="map-view" hidden>
+          <div class="view-controls" role="group" aria-label="Масштаб карты">
+            <button type="button" data-view="out" aria-label="Отдалить карту" title="Отдалить карту">−</button>
+            <output id="view-zoom" aria-label="Текущий масштаб">100%</output>
+            <button type="button" data-view="in" aria-label="Приблизить карту" title="Приблизить карту">+</button>
+          </div>
+          <div class="view-controls" role="group" aria-label="Центр карты">
+            <button type="button" data-view="left" aria-label="Сместить центр карты влево" title="Сместить центр влево">←</button>
+            <button type="button" data-view="up" aria-label="Сместить центр карты вверх" title="Сместить центр вверх">↑</button>
+            <button type="button" data-view="down" aria-label="Сместить центр карты вниз" title="Сместить центр вниз">↓</button>
+            <button type="button" data-view="right" aria-label="Сместить центр карты вправо" title="Сместить центр вправо">→</button>
+          </div>
+          <button type="button" class="text-button" data-view="reset">Сбросить вид</button>
+        </div>
         <div class="map-tools" id="map-tools" hidden>
-          <p id="move-hint">Нажмите на линию, чтобы увидеть точки сгибов. Мини-карту и логотип можно перетащить.</p>
+          <p id="move-hint">Перетаскивайте названия портов, логотип и мини-карту. Нажмите на линию, чтобы увидеть точки сгибов.</p>
           <button type="button" class="text-button" id="straighten-bend" hidden>Спрямить сгиб</button>
           <button type="button" class="text-button" id="undo-line" hidden>Отменить правку линии</button>
           <button type="button" class="text-button" id="reset-placement" hidden>Автоматическое размещение</button>

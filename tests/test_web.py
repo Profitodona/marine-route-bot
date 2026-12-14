@@ -1,10 +1,11 @@
 import asyncio
+from base64 import b64decode
 from io import BytesIO
 import json
 
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
-from PIL import Image
+from PIL import Image, ImageChops
 import pytest
 
 from marine_route.model import DIRECTIONS, RouteError
@@ -111,6 +112,53 @@ def test_carrier_styles_change_the_chart_without_changing_the_route():
             assert all(text in exported for text in (b"#007eab", b"#203e5d", b"Eastbound", b"Westbound"))
             invalid = await submit("png", "unknown")
             assert invalid.status == 400
+    asyncio.run(run())
+
+
+def test_port_label_moves_with_its_anchor_and_png_uses_the_preview_view():
+    async def run():
+        engine = RoutingEngine()
+        async with TestClient(TestServer(make_app(engine))) as client:
+            data = {"stops": [{"code": "CNSGH"}, {"code": "KRPUS"}]}
+
+            async def submit(kind):
+                return await client.post(f"/routebuilder/api/map/{kind}", data={"route": json.dumps(data)})
+
+            def label(preview):
+                return next(item for item in preview["labels"] if item["key"] == "CNSGH")
+
+            default = await (await submit("preview")).json()
+            offset = [target - anchor for target, anchor in zip((0.55, 0.48), label(default)["anchor"])]
+            data["placement"] = {"labels": {"CNSGH": offset}}
+            moved = await (await submit("preview")).json()
+            assert default["png"] == moved["png"]
+            assert label(default)["box"] != label(moved)["box"]
+            assert label(default)["anchor"] == label(moved)["anchor"]
+
+            data["view"] = [0.9, 0.05, 0.04]
+            zoomed = await (await submit("preview")).json()
+            assert zoomed["viewScale"] == pytest.approx(1 / 0.9)
+            assert zoomed["png"] != moved["png"]
+            item = label(zoomed)
+            assert item["anchor"] != label(moved)["anchor"]
+            x, y, w, h = item["box"]
+            ratio = ((x + w / 2) / zoomed["width"], (y + h / 2) / zoomed["height"])
+            assert [a - b for a, b in zip(ratio, item["anchor"])] == pytest.approx(offset, abs=0.001)
+            viewport = x, y, x + w, y + h
+            background = Image.open(BytesIO(b64decode(zoomed["png"]))).convert("RGBA").crop(viewport)
+            layer = Image.open(BytesIO(b64decode(item["png"]))).convert("RGBA")
+            assert layer.getchannel("A").getextrema() == (0, 255)
+            expected = Image.alpha_composite(background, layer).convert("RGB")
+            data["view"] = zoomed["view"]
+            exported = Image.open(BytesIO(await (await submit("png")).read())).convert("RGB").crop(viewport)
+            assert max(high for _, high in ImageChops.difference(expected, exported).getextrema()) <= 2
+            assert ImageChops.difference(exported, background.convert("RGB")).getbbox()
+
+            data["placement"]["labels"]["CNSGH"] = [False, 0]
+            assert (await submit("png")).status == 400
+            data["placement"] = {}
+            data["view"] = [1.5, 0, 0]
+            assert (await submit("preview")).status == 400
     asyncio.run(run())
 
 

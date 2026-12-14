@@ -6,26 +6,56 @@ class MapPlacement {
     this.stage = document.getElementById("map-stage");
     this.guides = document.getElementById("map-guides");
     this.buttons = {logo: document.getElementById("map-logo"), inset: document.getElementById("map-inset")};
+    this.labelContainer = document.getElementById("map-labels");
+    this.layers = new Map();
     this.tools = document.getElementById("map-tools");
     this.resetButton = document.getElementById("reset-placement");
     this.positions = {};
-    for (const [name, button] of Object.entries(this.buttons)) {
-      button.addEventListener("pointerdown", event => this.startDrag(name, event));
-      button.addEventListener("pointermove", event => this.drag(event));
-      button.addEventListener("lostpointercapture", () => { this.dragging = null; });
-      button.addEventListener("pointerup", event => this.drag(event));
-      button.addEventListener("keydown", event => this.moveWithKeys(name, event));
-    }
+    for (const [name, button] of Object.entries(this.buttons)) this.bind(name, button);
+  }
+
+  bind(name, button) {
+    button.addEventListener("pointerdown", event => this.startDrag(name, event));
+    button.addEventListener("pointermove", event => this.drag(event));
+    button.addEventListener("lostpointercapture", () => { this.dragging = null; });
+    button.addEventListener("pointerup", event => this.drag(event));
+    button.addEventListener("keydown", event => this.moveWithKeys(name, event));
   }
 
   show(data) {
     this.data = data;
     this.dragging = null;
-    this.tools.hidden = !data.logo && !data.inset && !data.tracks.length;
+    this.layers.clear();
+    this.labelContainer.replaceChildren();
+    this.tools.hidden = false;
     for (const [name, button] of Object.entries(this.buttons)) {
       const layer = data[name];
       button.hidden = !layer;
-      if (layer) button.firstElementChild.src = `data:image/png;base64,${layer.png}`;
+      if (layer) {
+        button.firstElementChild.src = `data:image/png;base64,${layer.png}`;
+        this.layers.set(name, {layer, button});
+      }
+    }
+    for (const layer of data.labels || []) {
+      const name = `label:${layer.key}`;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "map-layer map-label";
+      button.title = layer.text;
+      button.setAttribute("aria-label", `Переместить подпись ${layer.text}`);
+      const image = document.createElement("img");
+      image.alt = "";
+      image.draggable = false;
+      image.src = `data:image/png;base64,${layer.png}`;
+      button.append(image);
+      this.layers.set(name, {layer, button});
+      this.bind(name, button);
+      this.labelContainer.append(button);
+    }
+    if (this.positions.labels) {
+      const current = Object.entries(this.positions.labels).filter(([key]) => this.layers.has(`label:${key}`));
+      if (current.length) this.positions.labels = Object.fromEntries(current);
+      else delete this.positions.labels;
     }
     this.guides.setAttribute("viewBox", `0 0 ${data.width} ${data.height}`);
     this.guides.style.setProperty("--map-guide", data.guide || "#456675");
@@ -36,6 +66,8 @@ class MapPlacement {
     this.data = null;
     this.positions = {};
     this.dragging = null;
+    this.layers.clear();
+    this.labelContainer.replaceChildren();
     this.tools.hidden = true;
     this.guides.setAttribute("hidden", "");
     for (const button of Object.values(this.buttons)) button.hidden = true;
@@ -43,14 +75,14 @@ class MapPlacement {
 
   lock(locked) {
     for (const button of Object.values(this.buttons)) button.disabled = locked;
+    for (const {button} of this.layers.values()) button.disabled = locked;
     this.resetButton.disabled = locked;
   }
 
   paint() {
     const {width, height, source, inset} = this.data;
-    for (const [name, button] of Object.entries(this.buttons)) {
-      if (!this.data[name]) continue;
-      const [x, y, w, h] = this.data[name].box;
+    for (const {layer, button} of this.layers.values()) {
+      const [x, y, w, h] = layer.box;
       button.style.left = `${100 * x / width}%`;
       button.style.top = `${100 * y / height}%`;
       button.style.width = `${100 * w / width}%`;
@@ -79,24 +111,31 @@ class MapPlacement {
 
   move(name, x, y) {
     const {map, width, height} = this.data;
-    const layer = this.data[name];
+    const {layer} = this.layers.get(name);
     const [left, top, maxWidth, maxHeight] = map;
     const [oldX, oldY, w, h] = layer.box;
     x = Math.max(left + 7, Math.min(x, left + maxWidth - w - 7));
     y = Math.max(top + 7, Math.min(y, top + maxHeight - h - 7));
     if (Math.abs(x - oldX) + Math.abs(y - oldY) < 0.1) return;
     layer.box = [x, y, w, h];
-    this.positions[name] = [(x + w / 2) / width, (y + h / 2) / height];
-    if (name === "inset") this.positions[name].push(layer.scale);
+    const center = [(x + w / 2) / width, (y + h / 2) / height];
+    if (layer.anchor) {
+      this.positions.labels ??= Object.create(null);
+      this.positions.labels[layer.key] = center.map((value, i) => value - layer.anchor[i]);
+    } else {
+      this.positions[name] = center;
+      if (name === "inset") this.positions[name].push(layer.scale);
+    }
     this.paint();
     this.onChange();
   }
 
   startDrag(name, event) {
     if (event.button !== 0 || this.dragging) return;
-    this.buttons[name].setPointerCapture(event.pointerId);
+    const {layer, button} = this.layers.get(name);
+    button.setPointerCapture(event.pointerId);
     this.dragging = {name, pointer: event.pointerId, x: event.clientX, y: event.clientY,
-      box: this.data[name].box.slice()};
+      box: layer.box.slice()};
   }
 
   drag(event) {
@@ -112,7 +151,7 @@ class MapPlacement {
     const direction = offsets[event.key];
     if (!direction) return;
     event.preventDefault();
-    const [x, y] = this.data[name].box;
+    const [x, y] = this.layers.get(name).layer.box;
     const step = event.shiftKey ? 40 : 10;
     this.move(name, x + direction[0] * step, y + direction[1] * step);
   }

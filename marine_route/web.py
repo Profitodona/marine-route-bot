@@ -79,14 +79,33 @@ def route_from_request(data, catalog: Catalog) -> RouteSpec:
 
 def map_placement(data):
     placement = data.get("placement", {})
-    if not isinstance(placement, dict) or set(placement) - {"logo", "inset"}:
-        raise RouteError("Проверьте положение логотипа и мини-карты.")
-    for name, position in placement.items():
-        if (not isinstance(position, list) or len(position) != (3 if name == "inset" else 2)
-                or any(type(value) not in (int, float) or not 0 <= value <= 1 for value in position)
+    if not isinstance(placement, dict) or set(placement) - {"logo", "inset", "labels"}:
+        raise RouteError("Проверьте размещение элементов карты.")
+
+    def valid(position, size, minimum=0):
+        return (isinstance(position, list) and len(position) == size
+                and all(type(value) in (int, float) and minimum <= value <= 1 for value in position))
+
+    for name in ("logo", "inset"):
+        if name not in placement:
+            continue
+        position = placement[name]
+        if (not valid(position, 3 if name == "inset" else 2)
                 or (name == "inset" and position[2] not in (0.85, 1))):
             raise RouteError("Укажите положение элементов внутри карты.")
+    labels = placement.get("labels", {})
+    if (not isinstance(labels, dict) or len(labels) > 24
+            or any(not 1 <= len(code) <= 80 or not valid(position, 2, -1) for code, position in labels.items())):
+        raise RouteError("Проверьте положение подписей портов.")
     return placement
+
+
+def map_view(data):
+    view = data.get("view", [1, 0, 0])
+    if (not isinstance(view, list) or len(view) != 3 or any(type(value) not in (int, float) for value in view)
+            or not 0.8 <= view[0] <= 1.2 or any(not -0.5 <= shift <= 0.5 for shift in view[1:])):
+        raise RouteError("Проверьте масштаб и центр карты.")
+    return tuple(view)
 
 
 def map_line_edits(data):
@@ -103,12 +122,12 @@ def map_line_edits(data):
     return edits
 
 
-def make_map(engine, spec, kind, logo, placement, line_edits=(), *, style=HUB_STYLE):
+def make_map(engine, spec, kind, logo, placement, line_edits=(), *, style=HUB_STYLE, view=(1, 0, 0)):
     if logo:
         logo = sanitize_logo(logo)
     computed = engine.calculate(spec)
     raw = render((computed,), engine.mask, "png" if kind in ("jpg", "preview") else kind, logo,
-                 style=style, placement=placement, line_edits=line_edits, interactive=kind == "preview")
+                 style=style, placement=placement, line_edits=line_edits, view=view, interactive=kind == "preview")
     if kind != "jpg":
         return raw
     output = BytesIO()
@@ -161,6 +180,7 @@ def make_app(engine):
             data = json.loads(form.get("route", ""))
             spec = route_from_request(data, engine.catalog)
             placement = map_placement(data)
+            view = map_view(data)
             line_edits = map_line_edits(data)
             style_id = data.get("style", "hub")
             if not isinstance(style_id, str) or style_id not in MAP_STYLES:
@@ -176,7 +196,8 @@ def make_app(engine):
                                      status=429, headers={"Retry-After": "3"})
         async with gate:
             try:
-                body = await asyncio.to_thread(make_map, engine, spec, kind, logo, placement, line_edits, style=style)
+                body = await asyncio.to_thread(make_map, engine, spec, kind, logo, placement, line_edits,
+                                               style=style, view=view)
             except RouteError as exc:
                 return web.json_response({"error": str(exc)}, status=422)
             except Exception:
